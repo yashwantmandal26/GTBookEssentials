@@ -24,6 +24,10 @@ namespace GTBook {
         public int Speed = 4;
         public int Direction;
         public bool Enabled;
+        // Nullable keeps older rear.json files backward compatible. When set,
+        // this is the user's last acknowledged rear power state, independent
+        // of the editable colour/effect preset.
+        public bool? RearPowerEnabled;
         public bool KeepAwake;
         public string ZoneEffect="Static";
         public int Step;
@@ -213,6 +217,7 @@ namespace GTBook {
             object oem=native;
             if (r.Action == "mode") {
                 var modeReply=PerformanceModes.ApplyModeWithCooling(native,r.Mode,r.RestoreAutoCooling,Thread.Sleep,Store.Log);
+                answer.Ok=modeReply.Ok;
                 answer.Message=modeReply.Message;
                 foreach(var kv in modeReply.Data)answer.Data[kv.Key]=kv.Value;
             } else if (r.Action == "auto" || r.Action=="fan") {
@@ -326,8 +331,9 @@ namespace GTBook {
         }
     }
     public static class WorkerClient {
-        static readonly Lazy<BrightnessBroker> brightness=new Lazy<BrightnessBroker>(()=>new BrightnessBroker());
+        static readonly Lazy<BrightnessBroker> brightness=new Lazy<BrightnessBroker>(()=>new BrightnessBroker(true));
         static readonly Lazy<NativeKeyboardBroker> keyboard=new Lazy<NativeKeyboardBroker>(()=>new NativeKeyboardBroker());
+        public static Reply WarmUpBrightness(){return brightness.Value.WarmUp();}
         public static void DisposeShared(){if(brightness.IsValueCreated)brightness.Value.Dispose();if(keyboard.IsValueCreated)keyboard.Value.Dispose();}
         public static Reply Run(Request request, int timeout = 12000, WaitHandle stop = null) {
             try {if(request.Action=="screen-brightness"){Protocol.Validate(request);return brightness.Value.Run(request.Step);}if(NativeKeyboardBroker.Supports(request))return keyboard.Value.Run(request);return RunCore(request,timeout,stop);}catch(Exception e){return Reply.Fail("Hardware helper could not complete: "+e.Message);}

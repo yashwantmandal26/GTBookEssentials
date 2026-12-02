@@ -1,11 +1,31 @@
 # Release validation
 
-Candidate: 2.1. Hardware profile: INFINIX GL613 / BIOS 1.00.
+Build: 2.1.8. Hardware profile: INFINIX GL613 / BIOS 1.00.
+
+## 2.1.8 App guide verification
+
+19 November 2026: **143 software tests pass**. Device & help has separate Device information and App guide views. The guide includes 55 searchable topics across six categories, keyboard-accessible paging, every Extra animation, mode tradeoffs, tool instructions and recovery steps. Compact windows use a category dropdown. Search and category/pagination state are covered by functional tests; all categories are checked for clipped text at 760, 1080 and 1920 widths in both themes. Device information remains available and guide navigation preserves its cached search.
+
+The guide explicitly distinguishes the on-screen Performance hold from the physical laptop mode button. Physical-button hold for Turbo is not supported in this build; it is not advertised as working. This release adds help content and does not implement a new physical-button gesture.
+
+## 2.1.7 brightness and Turbo verification
+
+19 November 2026: **140 software tests pass**. New regressions cover expired but still-visible brightness popups, passive mode notifications competing with brightness, Windows/OEM brightness event delivery, native mouse capture and click ordering, delayed hold timers, Space holds, Turbo command and refresh state, automatic-cooling exit, startup ownership, and propagation of partial firmware failures. No hardware was changed by these tests. Existing animation continuity fixes are retained.
+
+Overview now has four explicit modes. Turbo can be selected directly or by holding Performance for 1.5 seconds. Failed full-fan confirmation remains a partial failure and cannot be announced as full Turbo success. See [release notes](RELEASE_NOTES_2.1.7.md).
+
+## 2.1.6 software stability verification
+
+Prepared on 16 November 2026. The regression suite covers queued commands across suspend/resume and exit, cancellation of initialization retries, stale telemetry rejection, exact Turbo power-plan ownership, failed restoration recovery, built-in plan overrides, live Keep Awake requests, rear music preferences, flag backup recovery, and malformed update versions. See [release notes](RELEASE_NOTES_2.1.6.md).
+
+Software regression result: **131 passed, 0 failed**. Release-tool checks and optimized x64 application/setup compilation also pass. Tests did not change hardware or drivers.
+
+The build is unsigned. Software tests use simulated transports and do not qualify physical firmware behavior. Remaining device checks below still apply; no GPU routing, shutdown charging, or sleep/wake lighting qualification is implied.
 
 ## RC18 rear-bar reliability and controls
 
 - Rebuilt the rear card with 58-pixel action rows, a prominent orange Apply/Start music sync action, red-tinted Turn off, contextual Stop music and Check status. The effect and both colour controls share a responsive three-column layout; Colour 2 enables only for Loop/Cover and speed only for Breathing. Dark/light previews use a slim LED housing and readable OFF/ON/MUSIC/PREVIEW/UNKNOWN/STARTING badges.
-- Editing preserves the last acknowledged appearance unless Preview selected look is explicitly enabled. Unknown state uses an unlit simulation with an UNKNOWN badge; it is not reported as confirmed Off. Applying 0% now disables and verifies the rear power gate. Positive brightness has a minimum nonzero controller level within the existing 0–44 PWM range.
+- Editing previews the selected look. Verify the reported power stays Off until Turn on is clicked. While On, verify Apply changes sends the edited look. Turn off disables and verifies the rear power gate. Positive brightness has a minimum nonzero controller level within the existing 0–44 PWM range.
 - Turn off uses the reviewed power gate directly and does not depend on opening the UART. Power changes use bounded repeated read-back. Native and music writers share rear ownership. Packet composition for Loop/Cover has one implementation; fragmented acknowledgements are accepted and missing/invalid acknowledgements fail.
 - Music startup waits for a completed acknowledged frame rather than a delay. Power is verified first; startup failure/timeout cannot report active sync. The stream checks owner lifetime and stops if the app disappears. Replacing the rear effect or turning it off stops music first; unrelated keyboard, mode, fan and USB commands no longer stop it. Music preferences save after readiness. Stop music restores the acknowledged static colour while retaining any pending draft.
 - 106 software checks pass, including packet palettes/brightness endpoints, fragmented/rejected acknowledgements, delayed/mismatched gate reads, music readiness/cancellation/owner exit/write failure, draft isolation and contextual control geometry at 860/1080/1920 widths. The existing keyboard, theme and release checks remain passing.

@@ -62,8 +62,8 @@ namespace GTBook {
         public static bool IsOff(Request r){return r.Action=="rear-off"||r.Brightness==0;}
         public static Color RearColour(Request r,int i,int count,double phase){
             if(IsOff(r))return Color.FromArgb(176,181,173);
-            Color c1=LightingColour.Vivid(ColorTranslator.FromHtml(r.Colors[0]));
-            Color c2=(r.Colors.Length>1&&!string.IsNullOrEmpty(r.Colors[1]))?LightingColour.Vivid(ColorTranslator.FromHtml(r.Colors[1])):c1;
+            Color c1=ColorTranslator.FromHtml(r.Colors[0]);
+            Color c2=(r.Colors.Length>1&&!string.IsNullOrEmpty(r.Colors[1]))?ColorTranslator.FromHtml(r.Colors[1]):c1;
             double alpha=Math.Max(0.06,r.Brightness/100.0);
             double pos=count>1?(double)i/(count-1):0.5;
 
@@ -152,7 +152,8 @@ namespace GTBook {
                     Color c=extra==null?KeyColour(r,Math.Min(3,x/5),x/19.0,phase):r.Brightness==0?Color.FromArgb(42,44,47):LightingColour.Dim(extra[Math.Min(3,x/5)],r.Brightness/100.0);
                     using(var p=Theme.Round(key,3*s))using(var b=new SolidBrush(c))g.FillPath(b,p);
                 }
-                Draw(g,r.Effect+" · "+r.Brightness+"% · preview only",new RectangleF(10*s,h-29*s,w-20*s,24*s),9);
+                string previewLabel=DisplayColourSync.Contains(r.Effect)?"example colours":"preview only";
+                Draw(g,r.Effect+" · "+r.Brightness+"% · "+previewLabel,new RectangleF(10*s,h-29*s,w-20*s,24*s),9);
             } else if(Target=="rear"){
                 bool off=IsOff(r);
                 var shell=new RectangleF(14*s, 38*s, w-28*s, 44*s);
@@ -225,9 +226,9 @@ namespace GTBook {
                     var textRect = new Rectangle((int)(dotX + dotD + 6*s), (int)pillRect.Y, (int)(pillW - dotD - 18*s), (int)pillH);
                     TextRenderer.DrawText(g, badge, bf, textRect, Theme.Ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                 }
-                string bottomText = badge=="PREVIEW" ? "Previewing look · not sent to device until Apply" :
+                string bottomText = badge=="PREVIEW" ? r.Effect+" · "+r.Brightness+"% brightness · selected look" :
                                     badge=="MUSIC" ? "Music sync active · reacting to audio playback" :
-                                    off ? (badge=="OFF" ? "Rear light off · customize a look and apply" : "Device state not confirmed") :
+                                    off ? (badge=="OFF" ? "Rear light off" : "Device state not confirmed") :
                                     r.Effect + " · " + r.Brightness + "% brightness · " + (RearLighting.UsesSecondColour(r.Effect) ? "2 colours" : "live effect");
                 Draw(g, bottomText, new RectangleF(14*s, h - 28*s, w - 28*s, 22*s), 9);
             } else DrawBehavior(g,r,s);

@@ -5,7 +5,9 @@
 
 A small, offline control center for your Infinix GTBook.
 
-**[Download Setup.exe](https://github.com/yashwantmandal26/GTBookEssentials/releases/download/v2.0.0-rc.15/GTBOOK-Essentials-Setup.exe)** · [All downloads](https://github.com/yashwantmandal26/GTBookEssentials/releases) · [Report an issue](https://github.com/yashwantmandal26/GTBookEssentials/issues)
+**Version 2.1.10** adds explicit rear-light power controls and previews edits before applying them. [Rear lighting details](docs/REAR_LIGHTING.md#shutdown-sign-in-and-resume)
+
+**[Published downloads](https://github.com/yashwantmandal26/GTBookEssentials/releases)** · [Report an issue](https://github.com/yashwantmandal26/GTBookEssentials/issues)
 </div>
 
 ## Install in 3 steps
@@ -20,9 +22,10 @@ No Python, Node or separate .NET SDK needed. A ZIP + `Install.bat` alternative i
 
 ## What it does
 
+- Searchable **Device & help → App guide** explains shortcuts, buttons, power-mode tradeoffs and recovery steps, with 55 offline topics.
 - Light and dark themes with a one-click animated switch below the logo. Raised buttons, shaded edges and layered cards add depth; the chosen theme is remembered.
-- Rear-bar controls with larger Apply/Off buttons, explicit preview/status badges, two-colour native effects and acknowledged music startup. See [rear-light controls](docs/REAR_LIGHTING.md).
-- Quiet / Balanced / Gaming, automatic cooling / full fans, temperatures and system readings.
+- Rear-bar controls with explicit Turn on and Turn off buttons, explicit preview/status badges, two-colour native effects and acknowledged music startup. See [rear-light controls](docs/REAR_LIGHTING.md).
+- Quiet / Balanced / Performance, hold Performance for Turbo, automatic cooling / full fans, temperatures and system readings.
 - Official RGB plus **15 four-zone animations**, direction, live previews and independent rear-bar lighting. New: Zoom Bloom, Meteor Shower, Starlight, Colour Cascade and Silk Flow. See the [animation design notes](docs/LIGHTING_EFFECTS.md).
 - GPU firmware requests, USB charging, screenshots, Windows-key lock and device specifications.
 - Window **X hides to tray**; tray **Exit** quits. Routine controls apply with one click.
@@ -34,7 +37,7 @@ No Python, Node or separate .NET SDK needed. A ZIP + `Install.bat` alternative i
 | F3 hold **0.8 s** | Next effect, once per hold; release to rearm |
 | PrtScn | Full-screen PNG → Pictures → GTBOOK Essentials Screenshots |
 
-**GPU changes require a Windows restart.** The app shows the request as pending until reboot; active MUX routing has not been independently verified. USB ON/OFF firmware read-back passed, but physical charging after shutdown still needs a port test. Official lighting uses less background energy than software animations. This is an unsigned community preview; see [validation](docs/VALIDATION.md) for checks and remaining hardware tests.
+**GPU changes require a Windows restart.** The app shows the request as pending until reboot; active MUX routing has not been independently verified. USB ON/OFF firmware read-back passed, but physical charging after shutdown still needs a port test. Official lighting uses less background energy than software animations. This is an unsigned community release; see [validation](docs/VALIDATION.md) for checks and remaining hardware tests.
 
 ## Screenshots
 

@@ -7,16 +7,18 @@ using System.Threading;
 
 namespace GTBook {
     public static class ExtraEffects {
-        public static readonly string[] Names={"Aurora","Rainbow Prism","Blazing Fire","Comet Trail","Ocean Tide","Sunset Glow","Neon Pulse","Candy Chase","Magnetic Slingshot","Orbital Eclipse","Zoom Bloom","Meteor Shower","Starlight","Colour Cascade","Silk Flow"};
+        public static readonly string[] Names={"Aurora","Rainbow Prism","Blazing Fire","Comet Trail","Ocean Tide","Sunset Glow","Neon Pulse","Candy Chase","Magnetic Slingshot","Orbital Eclipse","Zoom Bloom","Meteor Shower","Starlight","Colour Cascade","Silk Flow",DisplayColourSync.Zones,DisplayColourSync.Full};
         const double Tau=2*Math.PI;
         static readonly Color[] Candy={Hue(.92),Hue(.50),Hue(.12),Hue(.75)};
         static readonly Color[] Sunset={Hue(.98),Hue(.045),Hue(.105),Hue(.91)};
         static readonly Color[] Ocean={Hue(.62),Hue(.50),Hue(.43),Hue(.55)};
         static readonly double[] StarOffsets={.08,.61,.34,.86};
         public static bool Contains(string name){return Names.Contains(name);}
-        public static bool HasDirection(string name){return Contains(name)&&name!="Magnetic Slingshot"&&name!="Zoom Bloom"&&name!="Starlight";}
-        public static bool UsesColours(string name){return Contains(name)&&name!="Rainbow Prism"&&name!="Blazing Fire"&&name!="Ocean Tide"&&name!="Sunset Glow"&&name!="Candy Chase";}
+        public static bool HasDirection(string name){return Contains(name)&&!DisplayColourSync.Contains(name)&&name!="Magnetic Slingshot"&&name!="Zoom Bloom"&&name!="Starlight";}
+        public static bool UsesColours(string name){return Contains(name)&&!DisplayColourSync.Contains(name)&&name!="Rainbow Prism"&&name!="Blazing Fire"&&name!="Ocean Tide"&&name!="Sunset Glow"&&name!="Candy Chase";}
         public static string Description(string name){
+            if(name==DisplayColourSync.Zones)return "Each keyboard zone follows its matching section of the primary display, left to right.";
+            if(name==DisplayColourSync.Full)return "The entire keyboard follows the average colour of the primary display.";
             string[] descriptions={"Layered colour ribbons unfurl with a luminous crest.","A full-spectrum ribbon glides through four vivid zones.","Crimson embers ripple into amber and golden flame.","A bright colour crest pulls a long, velvety trail.","Cobalt depths swell into luminous turquoise tides.","Ruby, coral, gold and magenta melt into one another.","Alternating neon colours rise and fall in soft pulses.","Pink, cyan, gold and violet flow in silky ribbons.","Two glowing ribbons meet, exchange colours and rebound.","A velvet shadow glides between two bright colour rims.","A luminous bloom expands from the centre and folds back.","Twin shooting stars sweep past with overlapping trails.","Soft, scattered colour glints shimmer over a dim glow.","A curtain of colour fills each zone, then gently recedes.","Two colours weave through a slow, fluid light current."};
             int i=Array.IndexOf(Names,name);return i<0?"":descriptions[i];
         }
@@ -32,6 +34,7 @@ namespace GTBook {
         public static double SpeedScale(int speed){return Math.Pow(2,(Math.Max(1,Math.Min(9,speed))-4)/5.0);}
         public static Color[] Frame(Request r,double seconds){
             if(!Contains(r.Effect))throw new ArgumentException("Unknown Extra animation.");
+            if(DisplayColourSync.Contains(r.Effect))return DisplayColourSync.Preview(r.Effect);
             // All patterns close over six base seconds. Wrap phase before harmonics to
             // keep long sessions stable; the existing bounded 15 Hz HID stream is reused.
             double phase=(Math.Max(0,seconds)*SpeedScale(r.Speed)%6)/6,angle=phase*Tau;
@@ -116,6 +119,18 @@ namespace GTBook {
         public void Dispose(){Release();mutex.Dispose();}
     }
     public static class KeyboardAnimation {
+        // Animation time follows delivered frames. After a slow HID write or an OS
+        // scheduling pause, resume with one ordinary colour step instead of jumping
+        // ahead by the entire wall-clock gap. Ownership checks still use real time.
+        public sealed class FrameClock {
+            public const double MaximumStep=.067;
+            double previous,time;bool started;
+            public double Advance(double elapsed){
+                if(!started){previous=elapsed;started=true;return time;}
+                double delta=Math.Max(0,elapsed-previous);previous=Math.Max(previous,elapsed);
+                time+=Math.Min(MaximumStep,delta);return time;
+            }
+        }
         public sealed class Pacer {
             double next;
             public void Reset(double milliseconds){next=milliseconds;}
@@ -132,10 +147,11 @@ namespace GTBook {
             }
             return frames;
         }
-        public static int LiveStream(Request initial,Func<bool> stopping,Func<bool> ownerAlive,Func<byte[][],bool> write,Action<bool> power,Func<Request> update,Action applied,Action ready,Func<double> seconds,Action<int> wait){
-            var transition=new KeyboardTransition(initial);bool powered=initial.Brightness>0,pending=false;int frames=0;double nextCheck=0;
+        public static int LiveStream(Request initial,Func<bool> stopping,Func<bool> ownerAlive,Func<byte[][],bool> write,Action<bool> power,Func<Request> update,Action applied,Action ready,Func<double> seconds,Action<int> wait,Func<Request,Color[]> sampleDisplay=null){
+            var transition=new KeyboardTransition(initial,sampleDisplay);var clock=new FrameClock();bool powered=initial.Brightness>0,pending=false;int frames=0;double nextCheck=0;
             while(!stopping()){
-                double time=seconds();if(time>=nextCheck){if(!ownerAlive())break;nextCheck=time+1;}
+                double elapsed=seconds();if(elapsed>=nextCheck){if(!ownerAlive())break;nextCheck=elapsed+1;}
+                double time=clock.Advance(elapsed);
                 var next=update();
                 if(next!=null){
                     if(next.Brightness>0&&!powered){power(true);powered=true;}
@@ -158,6 +174,7 @@ namespace GTBook {
             using(var ready=new EventWaitHandle(false,EventResetMode.ManualReset,ReadyName))
             using(var lease=new HardwareLease())
             using(var keyboardLease=new HardwareLease(@"Global\GTBookStableKeyboard"))
+            using(var display=new DisplayColourSync())
             using(var channel=string.IsNullOrEmpty(r.KeyboardSession)?null:new KeyboardChannel(r.KeyboardSession)){
                 if(!keyboardLease.Acquire(0))throw new IOException("Another keyboard controller is active.");
                 if(!lease.Acquire(3000))throw new IOException("Another hardware command is busy. Retry after it finishes.");
@@ -169,7 +186,7 @@ namespace GTBook {
                     if(r.KeepAwake&&r.ArmKeyboardAwake)keyboard.Send(Protocol.Keyboard(0x19,"#000000",0));
                     // Enter the reviewed static-zone mode once per connection. Live changes
                     // reuse this connection and never repeat its initial mode/watchdog setup.
-                    var first=ExtraEffects.Frame(r,0);
+                    var first=DisplayColourSync.Contains(r.Effect)?display.Sample(r):ExtraEffects.Frame(r,0);
                     keyboard.Send(Protocol.Keyboard(0x11,LightingColour.Hex(first[0]),r.Brightness));
                     bool awake=r.KeepAwake&&r.ArmKeyboardAwake;
                     lease.Release();
@@ -201,7 +218,7 @@ namespace GTBook {
                     },()=>{if(channel!=null){channel.Acknowledge(revision,true);revision=0;}},()=>ready.Set(),()=>clock.Elapsed.TotalSeconds,interval=>{
                         int delay=pacer.Delay(clock.Elapsed.TotalMilliseconds,interval);
                         if(channel==null)stop.WaitOne(delay);else if(WaitHandle.WaitAny(new[]{stop,channel.Changed},delay)==1)pacer.Reset(clock.Elapsed.TotalMilliseconds);
-                    });
+                    },display.Sample);
                     var result=new Reply{Ok=true,Message="Extra animation stopped · last frame held."};result.Data["frames"]=frames.ToString();return result;
                     }
                 }finally{lease.Release();if(revision!=0&&channel!=null)channel.Acknowledge(revision,false);if(keyboard!=null)keyboard.Dispose();}

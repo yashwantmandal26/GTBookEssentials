@@ -6,6 +6,7 @@ using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -52,6 +53,8 @@ namespace GTBook {
             if (string.IsNullOrWhiteSpace(raw)) return false;
             string s = raw.Trim();
             if (s.StartsWith("v", StringComparison.OrdinalIgnoreCase)) s = s.Substring(1).Trim();
+            // Keep historical one/two-component tags, but reject malformed suffixes and revisions.
+            if (!Regex.IsMatch(s, @"\A(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){0,2}(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?\z")) return false;
 
             string buildMeta = "";
             int plusIdx = s.IndexOf('+');
@@ -65,6 +68,9 @@ namespace GTBook {
             if (dashIdx >= 0) {
                 prerelease = s.Substring(dashIdx + 1);
                 s = s.Substring(0, dashIdx);
+                foreach (string identifier in prerelease.Split('.')) {
+                    if (Regex.IsMatch(identifier, @"\A[0-9]+\z") && identifier.Length > 1 && identifier[0] == '0') return false;
+                }
             }
 
             string[] parts = s.Split('.');
@@ -105,11 +111,12 @@ namespace GTBook {
             for (int i = 0; i < minLen; i++) {
                 string aId = aIds[i];
                 string bId = bIds[i];
-                int aNum, bNum;
-                bool aIsNum = int.TryParse(aId, out aNum);
-                bool bIsNum = int.TryParse(bId, out bNum);
+                bool aIsNum = Regex.IsMatch(aId, @"\A[0-9]+\z");
+                bool bIsNum = Regex.IsMatch(bId, @"\A[0-9]+\z");
                 if (aIsNum && bIsNum) {
-                    if (aNum != bNum) return aNum.CompareTo(bNum);
+                    int cmp = aId.Length.CompareTo(bId.Length);
+                    if (cmp == 0) cmp = string.Compare(aId, bId, StringComparison.Ordinal);
+                    if (cmp != 0) return cmp;
                 } else if (aIsNum) {
                     return -1;
                 } else if (bIsNum) {
@@ -266,6 +273,7 @@ namespace GTBook {
             if (string.IsNullOrWhiteSpace(rawDigestOrText)) return "";
             string trimmed = rawDigestOrText.Trim();
             if (trimmed.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)) trimmed = trimmed.Substring(7).Trim();
+            if (trimmed.Length == 0) return "";
             string token = trimmed.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)[0];
             if (token.Length != 64) return "";
             for (int i = 0; i < token.Length; i++) {

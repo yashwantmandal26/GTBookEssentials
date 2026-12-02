@@ -313,14 +313,21 @@ namespace GTBook {
             }
         }
 
-        public static void SaveOwnership(TurboOwnership ownership) {
+        public static bool IsTurboSchemeActive(){
+            lock(syncGate){var ownership=LoadOwnership();Guid scheme;
+                return ownership.Owned&&Guid.TryParse(ownership.TurboScheme,out scheme)&&scheme!=Guid.Empty&&Backend.GetActiveScheme()==scheme;
+            }
+        }
+
+        public static bool SaveOwnership(TurboOwnership ownership) {
             lock (syncGate) {
                 try {
-                    Directory.CreateDirectory(StoreDirectory);
                     string path = Path.Combine(StoreDirectory, "turbo-ownership.json");
-                    File.WriteAllText(path, new JavaScriptSerializer().Serialize(ownership));
+                    Store.AtomicText(path, new JavaScriptSerializer().Serialize(ownership));
+                    return true;
                 } catch (Exception ex) {
                     Store.Log("Save turbo ownership: " + ex.Message);
+                    return false;
                 }
             }
         }
@@ -403,7 +410,9 @@ namespace GTBook {
                 Guid.TryParse(ownership.TurboScheme, out turboGuid);
 
                 // If user selected an independent plan while app was closed, respect it and drop ownership
-                if (currentActive != turboGuid && currentActive != UltimatePerformanceScheme && currentActive != HighPerformanceScheme) {
+                if (currentActive == Guid.Empty) return; // A failed read must not discard recovery state.
+                if (currentActive != turboGuid) {
+                    if (currentConfirmedMode == 3) return;
                     ClearOwnership();
                     Store.Log("User changed power plan while application was closed (" + currentActive + "); dropping turbo ownership.");
                     return;
@@ -414,10 +423,10 @@ namespace GTBook {
                     Guid prev = Guid.Empty;
                     Guid.TryParse(ownership.PreviousScheme, out prev);
                     if (prev != Guid.Empty && Backend.SchemeExists(prev)) {
-                        Backend.SetActiveScheme(prev);
+                        if (!Backend.SetActiveScheme(prev)) return;
                         Store.Log("Startup reconciliation: restored user scheme " + prev);
                     } else {
-                        Backend.SetActiveScheme(BalancedScheme);
+                        if (!Backend.SetActiveScheme(BalancedScheme)) return;
                         Store.Log("Startup reconciliation: saved scheme missing; fell back to Balanced.");
                     }
                     ClearOwnership();
@@ -436,15 +445,16 @@ namespace GTBook {
                         Guid.TryParse(ownership.TurboScheme, out turboGuid);
 
                         // Only restore if the active plan is still the app-owned Turbo plan
-                        if (active == turboGuid || active == UltimatePerformanceScheme || active == HighPerformanceScheme) {
+                        if (active == Guid.Empty) return;
+                        if (active == turboGuid) {
                             Guid target = Guid.Empty;
                             Guid.TryParse(ownership.PreviousScheme, out target);
                             if (target != Guid.Empty && Backend.SchemeExists(target)) {
-                                Backend.SetActiveScheme(target);
+                                if (!Backend.SetActiveScheme(target)) return;
                                 Store.Log("Restored previous power scheme: " + target);
                             } else {
                                 // Safe explicit fallback
-                                Backend.SetActiveScheme(BalancedScheme);
+                                if (!Backend.SetActiveScheme(BalancedScheme)) return;
                                 Store.Log("Saved power scheme was missing; fell back to Balanced.");
                             }
                         } else {
@@ -469,31 +479,24 @@ namespace GTBook {
                 } else if (mode == 3) {
                     SetEnergySaver(false);
                     Guid currentActive = Backend.GetActiveScheme();
-                    Guid turbo = EnsureTurboScheme();
-
-                    if (!ownership.Owned) {
-                        Guid prev = (currentActive != turbo && currentActive != UltimatePerformanceScheme) ? currentActive : BalancedScheme;
-                        SaveOwnership(new TurboOwnership {
-                            Owned = true,
-                            PreviousScheme = prev.ToString("D"),
-                            TurboScheme = turbo.ToString("D")
-                        });
+                    if (currentActive == Guid.Empty) return;
+                    Guid ownedScheme;
+                    if (ownership.Owned && Guid.TryParse(ownership.TurboScheme, out ownedScheme) && currentActive != ownedScheme) {
+                        // Power-source notifications must respect a plan chosen in Windows.
+                        return;
                     }
-
+                    Guid turbo = EnsureTurboScheme();
                     bool activated = false;
                     try {
-                        if (turbo != Guid.Empty) {
-                            activated = Backend.SetActiveScheme(turbo);
+                        Guid previous;
+                        if (!ownership.Owned || !Guid.TryParse(ownership.PreviousScheme, out previous)) previous = currentActive;
+                        foreach (Guid candidate in new[] { turbo, UltimatePerformanceScheme, HighPerformanceScheme }) {
+                            if (candidate == Guid.Empty) continue;
+                            // Persist the exact candidate before activation so crash recovery is possible.
+                            if (!SaveOwnership(new TurboOwnership { Owned = true, PreviousScheme = previous.ToString("D"), TurboScheme = candidate.ToString("D") })) break;
+                            if (Backend.SetActiveScheme(candidate)) { activated = true; break; }
                         }
-                        if (!activated) {
-                            Guid high = UltimatePerformanceScheme;
-                            if (!Backend.SetActiveScheme(high)) {
-                                high = HighPerformanceScheme;
-                                activated = Backend.SetActiveScheme(high);
-                            } else {
-                                activated = true;
-                            }
-                        }
+                        if (!activated) { if (ownership.Owned) SaveOwnership(ownership); else ClearOwnership(); }
                     } catch (Exception ex) {
                         Store.Log("Turbo power scheme: " + ex.Message);
                     }
@@ -503,23 +506,25 @@ namespace GTBook {
             }
         }
 
-        public static void SyncAsync(int mode, bool enabled) {
+        static Task Schedule(Action action) {
             long seq = Interlocked.Increment(ref nextSequence);
-            Task.Run(() => {
+            return Task.Run(() => {
                 lock (syncGate) {
                     if (seq < Volatile.Read(ref latestProcessed)) return;
                     Volatile.Write(ref latestProcessed, seq);
-                    Sync(mode, enabled);
+                    try { action(); } catch (Exception error) { Store.Log("Power policy: " + error.Message); }
                 }
             });
         }
 
-        public static void DisableEnergySaverInQuietAsync() {
-            Task.Run(() => {
-                lock (syncGate) {
-                    SetEnergySaver(false);
-                    SetPowerOverlay(0);
-                }
+        public static Task SyncAsync(int mode, bool enabled) {
+            return Schedule(() => Sync(mode, enabled));
+        }
+
+        public static Task DisableEnergySaverInQuietAsync() {
+            return Schedule(() => {
+                SetEnergySaver(false);
+                SetPowerOverlay(0);
             });
         }
     }

@@ -6,6 +6,10 @@ namespace GTBook {
     public static class PerformanceModes {
         public static readonly string[] Names={"Quiet","Balanced","Performance","Turbo"};
         public static int Index(string name){return Array.IndexOf(Names,name);}
+        public static string DisplayMode(string mode,string cooling,bool turboRequested){
+            if(mode=="Turbo"&&cooling=="Firmware auto")return "Performance";
+            return mode=="Performance"&&cooling=="Full fan override"&&turboRequested?"Turbo":mode;
+        }
         public static Request SwitchRequest(int mode,int confirmedMode,string snapshotMode){
             bool wasTurbo=confirmedMode==3||string.Equals(snapshotMode,"Turbo",StringComparison.Ordinal);
             return new Request{Action="mode",Mode=mode,RestoreAutoCooling=mode!=3&&wasTurbo};

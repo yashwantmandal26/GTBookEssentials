@@ -6,6 +6,18 @@ namespace GTBook {
         public static readonly string[] Names={"Static","Breathing","Loop","Cover","Rhythm","Beat"};
         public static bool UsesSecondColour(string effect){return effect=="Loop"||effect=="Cover";}
         public static bool IsMusic(string effect){return effect=="Rhythm"||effect=="Beat";}
+        public static Request RestoreCommand(Request saved,bool resumeMusic){
+            if(saved.RearPowerEnabled==false||saved.Action=="rear-off")
+                return new Request{Action="rear-off"};
+            if(saved.Action!="rear"&&saved.Action!="rear-music")return null;
+            if(saved.Brightness==0)return new Request{Action="rear-off"};
+            bool music=IsMusic(saved.Effect);
+            return new Request{
+                Action=music&&resumeMusic?"rear-music":"rear",
+                Effect=music&&!resumeMusic?"Static":saved.Effect,
+                Colors=(string[])saved.Colors.Clone(),Brightness=saved.Brightness,Speed=saved.Speed
+            };
+        }
         public static bool SameLook(Request a,Request b){return a.Effect==b.Effect&&a.Brightness==b.Brightness&&a.Colors[0]==b.Colors[0]&&(!UsesSecondColour(a.Effect)||a.Colors[1]==b.Colors[1])&&(a.Effect!="Breathing"||a.Speed==b.Speed);}
         public static string Description(string effect){
             switch(effect){

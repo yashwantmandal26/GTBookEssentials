@@ -24,6 +24,19 @@ namespace GTBook {
                 Check(p[7]==0x12 && p[8]==0x9a && p[9]==0xfe && p[10]==255,"colour / PWM");
                 Check(p[63]==(p.Skip(1).Take(62).Sum(x=>(int)x)&255),"checksum");
             });
+            test("Full shutdown preference is reversible and verifies Windows read-back",()=>{
+                bool? enabled=true;int writes=0;
+                Action<bool> write=value=>{enabled=value;writes++;};
+                ShutdownPower.SetFastStartup(false,write,()=>enabled,()=>false);
+                Check(enabled==false&&writes==1,"full shutdown must disable Fast Startup");
+                ShutdownPower.SetFastStartup(true,write,()=>enabled,()=>false);
+                Check(enabled==true&&writes==2,"Fast Startup must be restorable");
+                Action<Action> reject=action=>{bool rejected=false;try{action();}catch(IOException){rejected=true;}Check(rejected,"unconfirmed shutdown setting accepted");};
+                reject(()=>ShutdownPower.SetFastStartup(false,write,()=>enabled,()=>true));
+                reject(()=>ShutdownPower.SetFastStartup(false,write,()=>null,()=>false));
+                Check(writes==2,"policy and unknown settings must prevent writes");
+                reject(()=>ShutdownPower.SetFastStartup(false,value=>{},()=>true,()=>false));
+            });
             test("Brightness endpoints and rounding",()=>{
                 Check(Protocol.Keyboard(0x12,"#FFFFFF",0)[10]==0,"off");
                 Check(Protocol.Keyboard(0x14,"#FFFFFF",50)[10]==128,"half brightness");
@@ -137,6 +150,10 @@ namespace GTBook {
                 Check(LivePreview.KeyColour(selected,1,.3,0).ToArgb()==System.Drawing.Color.Lime.ToArgb(),"second zone");
                 selected.Brightness=0;Check(LivePreview.KeyColour(selected,0,0,0).ToArgb()==LivePreview.KeyColour(selected,3,1,9).ToArgb(),"lights off");
             });
+            test("Rear preview preserves exact user colours",()=>{
+                var selected=new Request{Action="rear",Effect="Static",Brightness=100,Colors=new[]{"#87CEEB","#00FF00","#0000FF","#FFFFFF"}};
+                Check(LivePreview.RearColour(selected,0,1,0).ToArgb()==System.Drawing.Color.FromArgb(135,206,235).ToArgb(),"rear preview changed the saved sky-blue colour");
+            });
             test("Cached navigation reuses controls across 100 page switches",()=>{
                 System.Windows.Forms.Application.EnableVisualStyles();
                 using(var form=new MainWindow(true)){
@@ -146,6 +163,29 @@ namespace GTBook {
             });
             test("Lighting fits beside its rear bar at full width and stacks again on narrow windows",()=>{
                 using(var form=new MainWindow(true))form.VerifyLightingLayout();
+            });
+            test("Rear power buttons control hardware while editor changes stay in preview",()=>{
+                Exception failure=null;
+                var ui=new Thread(()=>{
+                    try{
+                        using(var form=new MainWindow(true)){
+                            form.Shown+=async (sender,args)=>{
+                                try{await VerifyRearButtonCommands(form);}
+                                catch(Exception error){failure=error;}
+                                finally{form.Close();}
+                            };
+                            form.ShowInTaskbar=false;
+                            form.StartPosition=FormStartPosition.Manual;
+                            form.Location=new Point(-32000,-32000);
+                            Application.Run(form);
+                        }
+                    }catch(Exception error){failure=error;}
+                });
+                ui.IsBackground=true;
+                ui.SetApartmentState(ApartmentState.STA);
+                ui.Start();
+                Check(ui.Join(20000),"Rear button test did not finish");
+                if(failure!=null)throw failure;
             });
             test("Confirmed rear Off stays grey despite a saved animated effect or edits",()=>{
                 var state=new RearPresentation();var draft=new Request{Action="rear",Effect="Loop",Brightness=100};
@@ -165,8 +205,9 @@ namespace GTBook {
                 state.Applied(draft);Check(state.PowerOn==true&&state.Caption(draft).StartsWith("ON"),"only applied command updates on state");
             });
             test("Rear failures and fresh power reads cannot leave a false confirmed status",()=>{
-                var state=new RearPresentation();var draft=new Request{Action="rear",Effect="Loop"};state.Applied(new Request{Action="rear-off"});state.Failed();
+                var state=new RearPresentation();var draft=new Request{Action="rear",Effect="Loop"};var last=new Request{Action="rear",Effect="Static",Brightness=70,Colors=new[]{"#87CEEB","#00FF00","#0000FF","#FFFFFF"}};state.Applied(last);state.Failed();
                 Check(state.PowerOn==null&&state.Caption(draft).StartsWith("NOT CONFIRMED"),"failed write is not a confirmed Off");
+                Check(!LivePreview.IsOff(state.Illustration(draft)),"failed write discarded the last acknowledged appearance");
                 state.ObservePower(false);Check(state.Caption(draft).StartsWith("OFF"),"startup and refresh power read");
                 state.ObservePower(true);Check(state.Caption(draft).StartsWith("ON"),"external power change");
                 state.Applied(new Request{Action="rear",Brightness=0});Check(LivePreview.IsOff(state.Illustration(draft))&&state.Caption(draft).StartsWith("OFF"),"zero brightness also looks off");
@@ -195,9 +236,9 @@ namespace GTBook {
                 Check(!WindowLifecycle.HideInsteadOfExit(true,false,CloseReason.UserClosing),"test previews must close");
             });
             test("Fifteen Extra effects are distinct animations accepted by saved settings",()=>{
-                Check(ExtraEffects.Names.Length==15&&ExtraEffects.Names.Distinct().Count()==15,"exactly fifteen effects");
+                Check(ExtraEffects.Names.Length==17&&ExtraEffects.Names.Distinct().Count()==17,"fifteen animations and two screen effects");
                 var signatures=new System.Collections.Generic.HashSet<string>();
-                foreach(string name in ExtraEffects.Names){
+                foreach(string name in ExtraEffects.Names.Where(name=>!DisplayColourSync.Contains(name))){
                     var request=new Request{Action="keyboard-animation",Effect=name,Brightness=100};Protocol.Validate(request);
                     var frames=Enumerable.Range(0,18).Select(i=>string.Join(",",ExtraEffects.Frame(request,i*.23).Select(c=>c.ToArgb().ToString("X8")))).ToArray();
                     Check(frames.Distinct().Count()>3,name+" must move over time");Check(signatures.Add(string.Join("|",frames)),name+" duplicates another animation");
@@ -205,6 +246,31 @@ namespace GTBook {
                 }
                 MustThrow(()=>Protocol.Validate(new Request{Action="keyboard-animation",Effect="Static"}));
                 MustThrow(()=>Protocol.Validate(new Request{Action="rear",Effect="Aurora"}));
+            });
+            test("Display colours reach the live HID stream in zone order or as one average",()=>{
+                var expected=new[]{Color.Red,Color.Lime,Color.Blue,Color.White};
+                Color[] zones;
+                using(var screen=new Bitmap(32,16)){
+                    for(int y=0;y<screen.Height;y++)for(int x=0;x<screen.Width;x++){
+                        screen.SetPixel(x,y,y<8?expected[x/8]:Color.Black);
+                    }
+                    zones=DisplayColourSync.ReadZones(screen);
+                }
+                foreach(var effect in new[]{DisplayColourSync.Zones,DisplayColourSync.Full}){
+                    var request=new Request{Action="keyboard-animation",Effect=effect,Brightness=40,Direction=1};
+                    Protocol.Validate(request);
+                    MustThrow(()=>Protocol.Validate(new Request{Action="rear",Effect=effect}));
+                    int writes=0;
+                    KeyboardAnimation.LiveStream(request,()=>writes==2,()=>true,packets=>{
+                        for(int z=0;z<4;z++){
+                            Color source=expected[z];
+                            Color colour=writes==1?Color.Black:effect==DisplayColourSync.Full?Color.FromArgb(64,64,64):Color.FromArgb((source.R+1)/2,(source.G+1)/2,(source.B+1)/2);
+                            Check(packets[z][7]==colour.R&&packets[z][8]==colour.G&&packets[z][9]==colour.B&&packets[z][10]==102,"incorrect screen colour or brightness in zone "+z);
+                        }
+                        writes++;return true;
+                    },enabled=>{},()=>null,()=>{},()=>{},()=>writes*.067,delay=>{},
+                        target=>DisplayColourSync.ToFrame(target.Effect,writes==0?zones:new[]{Color.Black,Color.Black,Color.Black,Color.Black}));
+                }
             });
             test("Extra preview colours match the four-zone HID animation frames",()=>{
                 foreach(string name in ExtraEffects.Names){var r=new Request{Action="keyboard-animation",Effect=name,Brightness=100};
@@ -269,6 +335,29 @@ namespace GTBook {
                 int frames=0,ready=0,ack=0;double time=0;bool sent=false,poweredOff=false;var initial=new Request{Effect="Candy Chase",Brightness=100};
                 KeyboardAnimation.LiveStream(initial,()=>time>.5,()=>true,packets=>{frames++;if(poweredOff)Check(packets.All(p=>p[10]==0),"packets lit after gate off");return true;},enabled=>{Check(!enabled&&time>=.26,"gate switched off before fade completed");poweredOff=true;},()=>{if(time>=.06&&!sent){sent=true;return new Request{Effect="Candy Chase",Brightness=0};}return null;},()=>{Check(poweredOff,"ack before final power state");ack++;},()=>ready++,()=>time,delay=>time+=.033);
                 Check(frames>6&&ready==1&&ack==1&&poweredOff,"live lifecycle or completion acknowledgement");
+            });
+            test("Animation frame clock bounds late steps without replaying missed time",()=>{
+                var clock=new KeyboardAnimation.FrameClock();Check(clock.Advance(10)==0,"initial phase must start at zero");
+                Check(Math.Abs(clock.Advance(10.033)-.033)<.000001,"normal transition timing changed");
+                Check(Math.Abs(clock.Advance(12.033)-.100)<.000001,"late frame jumped forward");
+                Check(Math.Abs(clock.Advance(12.066)-.133)<.000001,"missed time was replayed");
+                Check(Math.Abs(clock.Advance(12)-.133)<.000001,"time moved backwards");
+            });
+            test("Late animation frames do not skip colours across a transport or scheduling stall",()=>{
+                foreach(string name in ExtraEffects.Names){
+                    var request=new Request{Action="keyboard-animation",Effect=name,Speed=9,Brightness=100};
+                    byte[][] previous=null;int frames=0,largest=0;double time=0;
+                    KeyboardAnimation.LiveStream(request,()=>frames>=100,()=>true,packets=>{
+                        if(previous!=null)for(int z=0;z<4;z++)for(int c=7;c<=9;c++)largest=Math.Max(largest,Math.Abs(packets[z][c]-previous[z][c]));
+                        previous=packets;frames++;return true;
+                    },enabled=>{},()=>null,()=>{},()=>{},()=>time,delay=>time+=frames==25?.5:frames==50?2:.067);
+                    Check(largest<=105,name+" skipped intermediate colours after a stall: "+largest+"/255");
+                }
+            });
+            test("Stalled animations still check owner lifetime against real elapsed time",()=>{
+                int writes=0,checks=0;double time=0;
+                KeyboardAnimation.LiveStream(new Request{Effect="Blazing Fire"},()=>false,()=>++checks<2,packets=>{writes++;return true;},enabled=>{},()=>null,()=>{},()=>{},()=>time,delay=>time+=2);
+                Check(writes==1&&checks==2,"bounded animation phase delayed the owner guard");
             });
             test("Keyboard update channel waits for matching frame acknowledgement and remains reusable",()=>{
                 using(var ui=new KeyboardChannel())using(var worker=new KeyboardChannel(ui.Id)){
@@ -346,7 +435,7 @@ namespace GTBook {
                 var midpoint=LightingColour.MixHue(System.Drawing.Color.Red,System.Drawing.Color.Blue,.5);Check(midpoint.R==255&&midpoint.G==0&&midpoint.B==255,"hue blend became muddy");
             });
             test("Every Extra animation keeps saturated frames and closes its loop at all speeds",()=>{
-                foreach(string name in ExtraEffects.Names)foreach(int speed in new[]{1,4,9}){
+                foreach(string name in ExtraEffects.Names.Where(name=>!DisplayColourSync.Contains(name)))foreach(int speed in new[]{1,4,9}){
                     var r=new Request{Effect=name,Speed=speed,Brightness=100};double cycle=6/ExtraEffects.SpeedScale(speed);
                     for(int i=0;i<180;i++)foreach(var c in ExtraEffects.Frame(r,cycle*i/180))Check(Math.Min(c.R,Math.Min(c.G,c.B))==0,"desaturated frame: "+name);
                     var start=ExtraEffects.Frame(r,0);var end=ExtraEffects.Frame(r,cycle);var later=ExtraEffects.Frame(r,cycle*200);
@@ -508,8 +597,18 @@ namespace GTBook {
                 var mode=FeedbackNotice.Pending(new Request{Action="mode",Mode=2});Check(mode.Mode==-1,"pending mode must not highlight a confirmed mode");
                 var motion=new PopupMotion();motion.Update(0,false,-1,10000);Check(motion.Opacity(0)==1&&!motion.Expired(9000),"pending feedback must be immediately readable and remain visible");
             });
-            test("Compact notification dimensions use the requested cumulative scale",()=>{
-                using(var toast=new ShortcutToast(true))Check(toast.ClientSize.Width==319&&toast.ClientSize.Height==109&&Math.Abs(ShortcutToast.VisualScale-.66424)<.001,"wrong compact popup size");
+            test("Brightness notifications are compact with per-pixel smoothing at the corners",()=>{
+                using(var toast=new ShortcutToast(true)){
+                    toast.Location=new Point(-32000,-32000);
+                    toast.Notify(new FeedbackNotice{Kind=FeedbackKind.Brightness,Title="Screen brightness",Percent=50});
+                    Check(toast.ClientSize.Width==(int)Math.Round(282*toast.DeviceDpi/96d)&&toast.ClientSize.Height==(int)Math.Round(76*toast.DeviceDpi/96d),"wrong compact popup size");
+                    using(var frame=toast.RenderFrame(500)){
+                        Check(frame.GetPixel(0,0).A==0&&frame.GetPixel(frame.Width/2,frame.Height/2).A==255,"invalid popup silhouette");
+                        bool partial=false;
+                        for(int y=0;y<12;y++)for(int x=0;x<12;x++)if(frame.GetPixel(x,y).A>0&&frame.GetPixel(x,y).A<255)partial=true;
+                        Check(partial,"rounded edge was clipped instead of antialiased");
+                    }
+                }
             });
             test("Confirmed performance writes do not wait before their first read-back",()=>{
                 int delays=0;using(var oem=new OemProtocol((method,b)=>b[15]==160&&b[13]==0?2u:0u)){
@@ -523,11 +622,35 @@ namespace GTBook {
                     toast.Notify(new FeedbackNotice{Kind=FeedbackKind.Brightness,Title="Screen brightness",Percent=50});
                     for(int i=0;i<30;i++){
                         toast.Notify(FeedbackNotice.Pending(new Request{Action="screen-brightness",Step=i%2==0?10:-10}));
-                        Check(toast.Visible&&toast.DisplayedPercent==50&&toast.Opacity>=.999,"pending brightness hid/reset the meter");
+                        Check(toast.Visible&&toast.DisplayedPercent==50&&toast.PopupOpacity>=.999,"pending brightness hid/reset the meter");
                     }
                     toast.Notify(new FeedbackNotice{Kind=FeedbackKind.Brightness,Title="Screen brightness",Percent=60});Check(toast.DisplayedPercent==60,"confirmed value did not replace previous value");
                 }
                 var motion=new PopupMotion();motion.Update(0,false,20);motion.Update(200,true,80);double before=motion.Percent(250);motion.Hold(250);Check(motion.Percent(250)==before&&motion.Percent(360)==80&&!motion.Expired(9000),"pending hold restarted the meter or its expiry");
+            });
+            test("First brightness press bypasses startup work and shows its first real result",()=>{
+                using(var form=new MainWindow(false))
+                using(var started=new ManualResetEvent(false))
+                using(var release=new ManualResetEvent(false)){
+                    var toast=(ShortcutToast)PrivateField(form,"shortcutToast");
+                    toast.Location=new Point(-32000,-32000);
+                    var operations=(SemaphoreSlim)PrivateField(form,"operations");
+                    form.ExecuteHardware=r=>{
+                        started.Set();
+                        Check(release.WaitOne(3000),"brightness test was not released");
+                        Check(r.Action=="screen-brightness"&&r.Step==10,"incorrect first key press");
+                        var reply=new Reply{Ok=true};reply.Data["display-brightness"]="76";return reply;
+                    };
+                    operations.Wait();
+                    try{
+                        var press=InvokeTask(form,"HandleLaptopKey","brightness-up");
+                        Check(started.WaitOne(1000),"brightness waited behind startup hardware work");
+                        Check(!toast.Visible,"first press displayed a popup with no brightness value");
+                        release.Set();
+                        DrainUiTask(press);
+                        Check(toast.Visible&&toast.DisplayedPercent==76,"first press did not show its brightness value");
+                    }finally{release.Set();operations.Release();toast.Dispose();}
+                }
             });
             test("Routine notifications carry only their primary information without secondary copy",()=>{
                 foreach(var request in new[]{new Request{Action="mode",Mode=1},new Request{Action="screen-brightness"},new Request{Action="keyboard",Effect="Rainbow"},new Request{Action="keyboard",Feedback="keyboard-brightness"}}){
@@ -543,13 +666,15 @@ namespace GTBook {
             });
             test("Compact brightness header separates icon, label and percentage at common DPI scales",()=>{
                 foreach(float scale in new[]{1f,1.25f,1.5f,2f}){
-                    var size=new System.Drawing.Size((int)(319*scale),(int)(109*scale));var layout=ShortcutToast.BrightnessLayout(size,scale);
+                    var size=new System.Drawing.Size((int)(282*scale),(int)(76*scale));var layout=ShortcutToast.BrightnessLayout(size,scale);
                     Check(layout[0].Right<layout[1].Left&&layout[1].Right<=layout[2].Left,"header overlaps");
                     Check(layout[3].Bottom<size.Height&&layout[3].Top>layout[2].Bottom,"meter overlaps the header or bottom border");
                     using(var image=new System.Drawing.Bitmap(1,1)){
-                        image.SetResolution(96*scale,96*scale);using(var g=System.Drawing.Graphics.FromImage(image))using(var font=new System.Drawing.Font("Segoe UI",9.5f,System.Drawing.FontStyle.Bold)){
-                            foreach(var word in new[]{"Screen","Keyboard","brightness"})Check(TextRenderer.MeasureText(g,word,font,new System.Drawing.Size(int.MaxValue,int.MaxValue),TextFormatFlags.SingleLine|TextFormatFlags.NoPadding).Width<=layout[1].Width,"brightness label clipped");
-                            Check(TextRenderer.MeasureText(g,"Keyboard\nbrightness",font,new System.Drawing.Size((int)layout[1].Width,int.MaxValue),TextFormatFlags.WordBreak|TextFormatFlags.NoPadding).Height<=layout[1].Height,"brightness label height clipped");
+                        image.SetResolution(96*scale,96*scale);using(var g=System.Drawing.Graphics.FromImage(image))using(var font=new System.Drawing.Font("Segoe UI",9f,System.Drawing.FontStyle.Bold)){
+                            foreach(var label in new[]{"Screen brightness","Keyboard brightness","Rear light bar"}){
+                                var measured=TextRenderer.MeasureText(g,label,font,new Size(int.MaxValue,int.MaxValue),TextFormatFlags.SingleLine|TextFormatFlags.NoPadding);
+                                Check(measured.Width<=layout[1].Width&&measured.Height<=layout[1].Height,"brightness label clipped at "+scale+": "+label+" ("+measured+")");
+                            }
                             foreach(var value in new[]{"0%","50%","100%","Off"})using(var numberFont=new System.Drawing.Font("Segoe UI",ShortcutToast.BrightnessValueSize(g,value,layout[2]),System.Drawing.FontStyle.Bold)){var measured=TextRenderer.MeasureText(g,value,numberFont,new System.Drawing.Size(int.MaxValue,int.MaxValue),TextFormatFlags.SingleLine|TextFormatFlags.NoPadding);Check(measured.Width<=layout[2].Width&&measured.Height<=layout[2].Height,"percentage clipped");}
                         }
                     }
@@ -599,7 +724,7 @@ namespace GTBook {
                     toast.Notify(new FeedbackNotice{Kind=FeedbackKind.Brightness,Title="Brightness",Percent=10});
                     System.Threading.Thread.Sleep(180);System.Windows.Forms.Application.DoEvents();
                     var position=toast.Location;
-                    for(int i=0;i<30;i++){toast.Notify(new FeedbackNotice{Kind=i%2==0?FeedbackKind.Keyboard:FeedbackKind.Brightness,Title="Updated",Percent=i});Check(toast.Visible&&toast.Opacity>=.999&&toast.Location==position,"popup flickered or moved");}
+                    for(int i=0;i<30;i++){toast.Notify(new FeedbackNotice{Kind=i%2==0?FeedbackKind.Keyboard:FeedbackKind.Brightness,Title="Updated",Percent=i});Check(toast.Visible&&toast.PopupOpacity>=.999&&toast.Location==position,"popup flickered or moved");}
                     Check(shows==1&&hides==0,"updates hid or showed the window again");
                 }
             });
@@ -1182,10 +1307,12 @@ namespace GTBook {
                     Check(mock.ActiveScheme==EnergySaver.BalancedScheme,"Deleted previous plan must safely fall back to Balanced scheme");
 
                     // 7. Monotonic async request serialization
-                    for(int i=0;i<20;i++){
-                        EnergySaver.SyncAsync(i%2==0?3:1,false);
-                    }
-                    Thread.Sleep(200);
+                    var policyTasks=new List<System.Threading.Tasks.Task>();
+                    for(int i=0;i<20;i++)policyTasks.Add(EnergySaver.SyncAsync(i%2==0?3:1,false));
+                    policyTasks.Add(EnergySaver.DisableEnergySaverInQuietAsync());
+                    policyTasks.Add(EnergySaver.SyncAsync(2,false));
+                    Check(System.Threading.Tasks.Task.WaitAll(policyTasks.ToArray(),5000),"power policy did not drain");
+                    Check(mock.ActiveOverlay==EnergySaver.ExpectedOverlay(2),"an older quiet preference overwrote the latest mode");
                 }finally{
                     EnergySaver.Backend=new DefaultPowerBackend();
                     EnergySaver.CustomStoreDirectory=null;
@@ -1233,28 +1360,101 @@ namespace GTBook {
                 Check(Hardware.Conflict()=="","Hardware.Conflict must return empty string after conflict clearance");
             });
 
-            test("Rear lighting Off persists across reload and resume without erasing preset",()=>{
-                var preset = new Request { Action = "rear", Effect = "Breathing", Brightness = 80, Speed = 4, Colors = new[] { "#FF0000", "#00FF00", "#0000FF", "#FFFF00" } };
-                Store.Save("rear", preset);
-                Store.SaveFlag("rear-power-enabled", true);
-                Check(Store.Flag("rear-power-enabled", true), "Initial rear power enabled");
+            test("Cold start and resume drive a reset rear gate Off and preserve the saved look",()=>{
+                string path=Path.Combine(Store.DirectoryPath,"rear.json");
+                var preset=new Request{Action="rear-music",Effect="Beat",Brightness=80};
+                Store.SaveRear(preset);
+                try{
+                    using(var form=new MainWindow(false)){
+                        form.PrepareHardware=()=>{};
+                        bool powered=true;
+                        int attempts=0,onWrites=0;
+                        form.DelayRearRestore=(ms,token)=>{
+                            powered=true; // Firmware can reinitialise after the first acknowledgement.
+                            return System.Threading.Tasks.Task.FromResult(0);
+                        };
+                        form.ExecuteHardware=r=>{
+                            if(r.Action=="refresh")return new Reply{Ok=true,Data=new Dictionary<string,string>{{"mode","Unavailable"}}};
+                            if(r.Action=="rear"||r.Action=="rear-music"){onWrites++;return new Reply{Ok=true};}
+                            if(r.Action!="rear-off")throw new Exception("Unexpected restore command "+r.Action);
+                            attempts++;
+                            if(attempts==1)return Reply.Fail("Controller warming up");
+                            powered=false;
+                            return new Reply{Ok=true,Data=new Dictionary<string,string>{{"rear-power","Off"}}};
+                        };
+                        DrainUiTask(InvokeTask(form,"Run",new Request{Action="rear-off"},null,false,false));
+                        Check(Store.Load("rear").RearPowerEnabled==true,"Rejected Off changed saved power");
+                        DrainUiTask(InvokeTask(form,"Run",new Request{Action="rear-off"},null,false,false));
+                        var saved=Store.Load("rear");
+                        Check(saved.RearPowerEnabled==false&&saved.Effect=="Beat"&&saved.Brightness==80,"Off lost the preset");
+                        attempts=0;powered=true;
+                        DrainUiTask(InvokeTask(form,"InitializeHardware"));
+                        Check(!powered&&attempts==3&&onWrites==0,"Existing window resumed its stale On preset");
+                    }
+                    using(var cold=new MainWindow(false,true)){
+                        cold.PrepareHardware=()=>{};
+                        int writes=0;bool powered=true;
+                        cold.DelayRearRestore=(ms,token)=>System.Threading.Tasks.Task.FromResult(0);
+                        cold.ExecuteHardware=r=>{
+                            if(r.Action=="refresh")return new Reply{Ok=true,Data=new Dictionary<string,string>{{"mode","Unavailable"}}};
+                            Check(r.Action=="rear-off","Cold startup enabled the saved music look");writes++;powered=false;
+                            return new Reply{Ok=true,Data=new Dictionary<string,string>{{"rear-power","Off"}}};
+                        };
+                        DrainUiTask(InvokeTask(cold,"InitializeHardware"));
+                        Check(!powered&&writes==2,"Fresh tray startup failed to enforce and verify Off");
+                        Check(Store.Load("rear").RearPowerEnabled==false,"Restore overwrote saved power");
+                    }
+                }finally{
+                    foreach(string file in new[]{path,path+".bak",Path.Combine(Store.DirectoryPath,"rear-power-enabled.txt"),Path.Combine(Store.DirectoryPath,"rear-power-enabled.txt.bak")})File.Delete(file);
+                }
+            });
+            test("A newer user command supersedes rear Off retries and persistent failure stays unconfirmed",()=>{
+                var preset=new Request{Action="rear",Effect="Static",Brightness=70};
+                string path=Path.Combine(Store.DirectoryPath,"rear.json");
+                try{
+                    using(var form=new MainWindow(false)){
+                        int offAttempts=0;
+                        form.ExecuteHardware=r=>{
+                            if(r.Action=="rear-off"){offAttempts++;return Reply.Fail("busy");}
+                            return new Reply{Ok=true,Data=new Dictionary<string,string>{{"rear-power","On"}}};
+                        };
+                        var waiting=new System.Threading.Tasks.TaskCompletionSource<bool>();
+                        var release=new System.Threading.Tasks.TaskCompletionSource<bool>();
+                        form.DelayRearRestore=(ms,token)=>{waiting.TrySetResult(true);return release.Task;};
+                        var restore=InvokeTask(form,"RestoreRearOff",0,0,CancellationToken.None);
+                        DrainUiTask(waiting.Task);
+                        DrainUiTask(InvokeTask(form,"Run",preset,"rear",false,false));
+                        release.SetResult(true);DrainUiTask(restore);
+                        Check(offAttempts==1&&Store.Load("rear").RearPowerEnabled==true,"A pending retry overrode the user's On command");
 
-                Store.SaveFlag("rear-power-enabled", false);
-                Check(!Store.Flag("rear-power-enabled", true), "Rear power flag persists false after acknowledged Off");
-
-                var reloadedPreset = Store.Load("rear");
-                Check(reloadedPreset.Effect == "Breathing" && reloadedPreset.Brightness == 80, "Preset colors and effect must not be erased");
-
-                bool applyOnStartup = reloadedPreset != null && reloadedPreset.Brightness > 0 && reloadedPreset.Action != "rear-off" && Store.Flag("rear-power-enabled", true);
-                Check(!applyOnStartup, "Startup apply must remain blocked when rear-power-enabled is false");
-
-                bool applyOnResume = reloadedPreset != null && reloadedPreset.Brightness > 0 && reloadedPreset.Action != "rear-off" && Store.Flag("rear-power-enabled", true);
-                Check(!applyOnResume, "Resume apply must remain blocked when rear-power-enabled is false");
-
-                Store.SaveFlag("rear-power-enabled", true);
-                bool commandSucceeded = false;
-                if (commandSucceeded) { Store.SaveFlag("rear-power-enabled", false); }
-                Check(Store.Flag("rear-power-enabled", false), "Rejected Off command must not persist false");
+                        Store.SaveRearPowerEnabled(path,false);
+                        form.DelayRearRestore=(ms,token)=>System.Threading.Tasks.Task.FromResult(0);
+                        offAttempts=0;
+                        DrainUiTask(InvokeTask(form,"RestoreRearOff",0,1,CancellationToken.None));
+                        Check(offAttempts==5&&((RearPresentation)PrivateField(form,"rearState")).PowerOn==null,"Failed restore did not stop as unconfirmed");
+                        Check(Store.Load("rear").RearPowerEnabled==false,"A failed restore erased Off");
+                    }
+                }finally{
+                    foreach(string file in new[]{path,path+".bak",Path.Combine(Store.DirectoryPath,"rear-power-enabled.txt"),Path.Combine(Store.DirectoryPath,"rear-power-enabled.txt.bak")})File.Delete(file);
+                }
+            });
+            test("Rear restore respects legacy presets, zero brightness and journal recovery",()=>{
+                string folder=Path.Combine(Path.GetTempPath(),"GTBook-rear-"+Guid.NewGuid().ToString("N"));
+                string path=Path.Combine(folder,"rear.json"),journal=Path.Combine(folder,"rear-power-enabled.txt");
+                Directory.CreateDirectory(folder);
+                try{
+                    Check(RearLighting.RestoreCommand(Store.LoadRearPath(path),false)==null,"Empty profile powered the bar");
+                    var preset=new Request{Action="rear-music",Effect="Beat",Brightness=80};
+                    Store.SavePath(path,preset);
+                    Check(RearLighting.RestoreCommand(Store.LoadRearPath(path),false).Effect=="Static","Music fallback lost");
+                    Check(RearLighting.RestoreCommand(Store.LoadRearPath(path),true).Action=="rear-music","Music opt-in lost");
+                    Store.AtomicText(journal,"False");
+                    Check(RearLighting.RestoreCommand(Store.LoadRearPath(path),true).Action=="rear-off","Journal lost to an older look");
+                    File.Move(journal,journal+".bak");File.WriteAllText(path,"broken");
+                    Check(RearLighting.RestoreCommand(Store.LoadRearPath(path),false).Action=="rear-off","Backup-only Off lost");
+                    preset.Brightness=0;Store.SaveRearPath(path,preset);
+                    Check(RearLighting.RestoreCommand(Store.LoadRearPath(path),true).Action=="rear-off","Zero brightness started music");
+                }finally{Directory.Delete(folder,true);}
             });
 
             test("Keep keyboard awake live updates arm watchdog without duplicate writes",()=>{
@@ -1599,7 +1799,7 @@ namespace GTBook {
                     page.PerformLayout();
                     Application.DoEvents();
 
-                    // In Rear light bar tab, verify "Apply to bar" and "Turn off" action buttons exist and are reachable
+                    // Power controls are always present; music and editing actions depend on device state.
                     var allButtons = page.Controls.Cast<Control>().SelectMany(c => {
                         var list = new List<Control>();
                         Action<Control> gather = null;
@@ -1613,12 +1813,11 @@ namespace GTBook {
                         return list;
                     }).OfType<RaisedButton>().ToList();
 
-                    var applyBtn = allButtons.FirstOrDefault(b => b.Text == "Apply to bar" || b.Text == "Start music sync" || b.Text.Contains("Apply"));
                     var turnOffBtn = allButtons.FirstOrDefault(b => b.Text == "Turn off" || b.Text.Contains("turn off"));
-                    Check(applyBtn != null, "Apply to bar action button must be present in rear tab");
+                    Check(allButtons.Any(b=>b.Text=="Turn on"&&b.Visible),"Turn on must be visible in the rear tab");
                     Check(turnOffBtn != null, "Turn off action button must be present in rear tab");
-                    Check(applyBtn.Width > 0 && applyBtn.Height > 0, "Apply to bar button has positive dimensions");
                     Check(turnOffBtn.Width > 0 && turnOffBtn.Height > 0, "Turn off button has positive dimensions");
+                    Check(allButtons.Any(b => b.Text == "Stop music"), "Stop music button must be present in rear tab");
 
                     // 3. Settings page
                     win.ShowPage("Settings");
@@ -1668,10 +1867,282 @@ namespace GTBook {
                 }
             });
 
+            test("Turbo recovery preserves built-in user plans and retries failed restoration",()=>{
+                var mock=new MockPowerBackend();var previousBackend=EnergySaver.Backend;
+                string fixture=Path.Combine(Path.GetTempPath(),"GTBook-power-"+Guid.NewGuid().ToString("N"));
+                EnergySaver.Backend=mock;EnergySaver.CustomStoreDirectory=fixture;
+                try{
+                    Guid original=mock.ActiveScheme;
+                    foreach(Guid independent in new[]{EnergySaver.HighPerformanceScheme,EnergySaver.UltimatePerformanceScheme}){
+                        mock.ActiveScheme=original;EnergySaver.Sync(3,false);mock.ActiveScheme=independent;
+                        EnergySaver.Sync(3,false);EnergySaver.Sync(3,false);
+                        Check(mock.ActiveScheme==independent,"status notifications overwrote user's built-in plan");
+                        EnergySaver.ReconcileStartup(1);EnergySaver.Sync(1,false);
+                        Check(mock.ActiveScheme==independent,"startup or exit overwrote user's built-in plan");
+                    }
+                    mock.ActiveScheme=original;EnergySaver.Sync(3,false);Guid turbo=mock.ActiveScheme;
+                    mock.ActivationAllowed=g=>false;
+                    EnergySaver.Sync(1,false);Check(mock.ActiveScheme==turbo&&EnergySaver.LoadOwnership().Owned,"failed restore discarded recovery");
+                    EnergySaver.ReconcileStartup(1);Check(EnergySaver.LoadOwnership().Owned,"failed startup restore discarded recovery");
+                    mock.ActivationAllowed=null;mock.FailRead=true;
+                    EnergySaver.ReconcileStartup(1);EnergySaver.Sync(1,false);Check(EnergySaver.LoadOwnership().Owned,"read failure discarded recovery");
+                    mock.FailRead=false;EnergySaver.Sync(1,false);
+                    Check(mock.ActiveScheme==original&&!EnergySaver.LoadOwnership().Owned,"restoration did not recover on retry");
+                    mock.ActivationAllowed=g=>g==EnergySaver.HighPerformanceScheme;
+                    EnergySaver.Sync(3,false);
+                    Check(mock.ActiveScheme==EnergySaver.HighPerformanceScheme,"fallback activation failed");
+                    Check(EnergySaver.LoadOwnership().TurboScheme==mock.ActiveScheme.ToString("D"),"ownership did not record exact fallback");
+                    mock.ActivationAllowed=null;EnergySaver.Sync(1,false);Check(mock.ActiveScheme==original,"fallback could not restore user plan");
+                }finally{EnergySaver.Backend=previousBackend;EnergySaver.CustomStoreDirectory=null;if(Directory.Exists(fixture))Directory.Delete(fixture,true);}
+            });
+            test("Turbo does not change power plans when recovery metadata cannot be saved",()=>{
+                var mock=new MockPowerBackend();var previousBackend=EnergySaver.Backend;
+                string fixture=Path.Combine(Path.GetTempPath(),"GTBook-power-"+Guid.NewGuid().ToString("N"));File.WriteAllText(fixture,"not a directory");
+                EnergySaver.Backend=mock;EnergySaver.CustomStoreDirectory=fixture;
+                try{EnergySaver.Sync(3,false);Check(mock.SetActiveSchemeCalls==0,"unrecoverable power plan was activated");}
+                finally{EnergySaver.Backend=previousBackend;EnergySaver.CustomStoreDirectory=null;File.Delete(fixture);}
+            });
+            test("Live keyboard requests arm Keep Awake and rear music restores its persisted power preference",()=>{
+                var request=new Request{Action="keyboard-animation",Effect="Aurora",KeepAwake=true,ArmKeyboardAwake=false};
+                MainWindow.PrepareLiveKeyboardUpdate(request);Check(request.ArmKeyboardAwake,"live path did not arm Keep Awake");
+                request.KeepAwake=false;MainWindow.PrepareLiveKeyboardUpdate(request);Check(!request.ArmKeyboardAwake,"disabled Keep Awake remained armed");
+                string fixture=Path.Combine(Path.GetTempPath(),"GTBook-rear-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(fixture);
+                try{
+                    string path=Path.Combine(fixture,"rear.json"),power=Path.Combine(fixture,"rear-power-enabled.txt");
+                    Store.AtomicText(power,"False");Store.SaveRearPath(path,new Request{Action="rear-music",Effect="Beat",Brightness=65});
+                    Check(Store.FlagPath(power)&&Store.LoadPath(path).Effect=="Beat","music did not persist enabled power and preset");
+                    Store.SaveRearPath(path,new Request{Action="rear",Brightness=0});Check(!Store.FlagPath(power,true),"zero brightness must persist Off");
+                    File.WriteAllText(power,"corrupt");Check(Store.FlagPath(power),"flag backup was not recovered");
+                }finally{Directory.Delete(fixture,true);}
+            });
+            test("Suspended and closing windows reject queued writes and discard stale readings",()=>{
+                using(var form=new MainWindow(false)){
+                    int calls=0;form.ExecuteHardware=r=>{Interlocked.Increment(ref calls);return new Reply{Ok=true,Data=new Dictionary<string,string>{{"supported","True"}}};};
+                    var semaphore=(SemaphoreSlim)PrivateField(form,"operations");
+                    for(int attempt=0;attempt<2;attempt++){
+                        semaphore.Wait();var pending=InvokeTask(form,"Run",new Request{Action="probe"},null,false,false);
+                        SetPrivateField(form,"suspended",true);InvokePrivate(form,"InvalidateHardwareSession");
+                        if(attempt==1)SetPrivateField(form,"suspended",false);
+                        semaphore.Release();DrainUiTask(pending);Check(calls==0,"queued command reached hardware after session ended");
+                    }
+                    SetPrivateField(form,"suspended",true);
+                    DrainUiTask(InvokeTask(form,"StartMusic",new Request{Action="rear-music",Effect="Beat"}));
+                    DrainUiTask(InvokeTask(form,"StartKeyboardAnimation",new Request{Action="keyboard-animation",Effect="Aurora"},true,false));
+                    DrainUiTask(InvokeTask(form,"Run",new Request{Action="refresh"},null,true,false));Check(calls==0,"suspended controls reached hardware");
+                    SetPrivateField(form,"suspended",false);
+                    var cleanup=new System.Threading.Tasks.TaskCompletionSource<bool>();SetPrivateField(form,"keyboardCleanup",cleanup.Task);
+                    var replacing=InvokeTask(form,"Run",new Request{Action="keyboard"},null,false,false);
+                    Check(!replacing.IsCompleted,"replacement did not wait for animation cleanup");
+                    SetPrivateField(form,"suspended",true);InvokePrivate(form,"InvalidateHardwareSession");cleanup.SetResult(true);DrainUiTask(replacing);
+                    Check(calls==0,"replacement wrote hardware after sleep during cleanup");SetPrivateField(form,"suspended",false);
+                    using(var started=new ManualResetEvent(false))using(var release=new ManualResetEvent(false)){
+                        form.ExecuteHardware=r=>{Interlocked.Increment(ref calls);started.Set();Check(release.WaitOne(3000),"test reply not released");return new Reply{Ok=true,Data=new Dictionary<string,string>{{"stale","must not apply"}}};};
+                        var reading=InvokeTask(form,"RefreshReadings");Check(started.WaitOne(3000),"refresh did not start");
+                        InvokePrivate(form,"InvalidateHardwareSession");release.Set();DrainUiTask(reading);
+                        Check(!((Dictionary<string,string>)PrivateField(form,"snapshot")).ContainsKey("stale"),"stale readings crossed session boundary");
+                    }
+                    int before=calls;SetPrivateField(form,"exitRequested",true);
+                    DrainUiTask(InvokeTask(form,"Run",new Request{Action="probe"},null,false,false));Check(calls==before,"closing window sent a new command");
+                }
+            });
+            test("Resume replaces cancelled initialization without waiting for the previous retry delay",()=>{
+                using(var form=new MainWindow(false)){
+                    int preparations=0,calls=0;form.PrepareHardware=()=>Interlocked.Increment(ref preparations);
+                    form.ExecuteHardware=r=>{Interlocked.Increment(ref calls);return new Reply{Ok=true,Data=new Dictionary<string,string>{{"supported",calls==1?"True":"False"}}};};
+                    var initial=InvokeTask(form,"InitializeHardware");
+                    var watch=Stopwatch.StartNew();while(calls<1&&watch.ElapsedMilliseconds<3000){Application.DoEvents();Thread.Sleep(1);}
+                    // Drain the first refresh continuation so initialization enters its retry delay.
+                    Application.DoEvents();Check(calls==1&&!initial.IsCompleted,"initial connection did not enter retry");
+                    SetPrivateField(form,"suspended",true);InvokePrivate(form,"InvalidateHardwareSession");SetPrivateField(form,"suspended",false);
+                    var resumed=InvokeTask(form,"InitializeHardware");Check(!object.ReferenceEquals(initial,resumed),"resume reused cancelled initialization");
+                    DrainUiTask(resumed);DrainUiTask(initial);
+                    Check(preparations==2&&calls==2,"old retries survived or new initialization was skipped");
+                    Check(!(bool)PrivateField(form,"initializingHardware"),"initialization stayed latched after resume");
+                }
+            });
+            test("Updater rejects malformed stable tags and compares arbitrarily long prerelease numbers",()=>{
+                foreach(string tag in new[]{"2.2.0-","2.2.0+","2.2.0-rc..1","2.2.0-rc.01","2.2.0+bad!","02.2.0","2.2.0.99","2.2.0+build+other"}){
+                    SemVersion version;Check(!SemVersion.TryParse(tag,out version),"accepted malformed tag "+tag);
+                    Check(!AppUpdater.IsNewer(tag,new Version(2,1,5)),"offered malformed tag "+tag);
+                }
+                Check(SemVersion.Parse("2.2.0-99999999999999999999")<SemVersion.Parse("2.2.0-100000000000000000000"),"numeric overflow corrupted ordering");
+                Check(SemVersion.Parse("2.2.0-99999999999999999999")<SemVersion.Parse("2.2.0-alpha"),"numeric identifier must precede text");
+                Check(AppUpdater.ExtractSha256Hex("sha256: ")=="","empty checksum prefix must be rejected without throwing");
+            });
+            test("Brightness popup recovers an expired visible window and passive mode sync cannot replace it",()=>{
+                using(var toast=new ShortcutToast(true)){
+                    toast.Location=new Point(-32000,-32000);toast.Notify(new FeedbackNotice{Kind=FeedbackKind.Brightness,Title="Screen brightness",Percent=50});
+                    var motion=(PopupMotion)PrivateField(toast,"motion");SetPrivateField(motion,"deadline",-1000d);
+                    toast.Notify(FeedbackNotice.Pending(new Request{Action="screen-brightness",Step=10}));
+                    Check(toast.Visible&&toast.PopupOpacity>=.999&&toast.DisplayedPercent==50,"expired pending popup stayed invisible");
+                    toast.Notify(new FeedbackNotice{Kind=FeedbackKind.Mode,Mode=1,Title="Balanced mode",IsPassive=true});
+                    Check(toast.DisplayedKind==FeedbackKind.Brightness&&toast.DisplayedPercent==50,"background mode sync replaced brightness");
+                    toast.Notify(FeedbackNotice.Pending(new Request{Action="mode",Mode=3}));Check(toast.DisplayedKind==FeedbackKind.Mode,"explicit mode request was suppressed");
+                }
+                var state=new PopupMotion();state.Update(0,false,25);state.Update(4000,true,75);
+                Check(state.Opacity(4000)==1&&state.Percent(4000)==75,"delayed UI timer left a new notice transparent or interpolating stale data");
+            });
+            test("Windows brightness observation accepts genuine changes and ignores duplicates, invalid data and disposal",()=>{
+                var values=new List<int>();var observer=new DisplayBrightnessObserver(values.Add,false);
+                observer.Observe(null);observer.Observe("invalid");observer.Observe(-1);observer.Observe(101);
+                foreach(object percent in new object[]{(byte)30,30,40,40,0,100})observer.Observe(percent);
+                Check(values.SequenceEqual(new[]{30,40,0,100}),"brightness events were lost or duplicated");
+                observer.Dispose();observer.Observe(60);observer.Dispose();Check(values.Count==4,"disposed observer delivered a popup");
+            });
+            test("Performance button handles native capture release, delayed timers and keyboard holds exactly once",()=>{
+                long now=0;int taps=0,turbos=0;
+                using(var host=new Form{ShowInTaskbar=false,StartPosition=FormStartPosition.Manual,Location=new Point(-32000,-32000)})
+                using(var button=new HoldButtonProbe{Text="Performance",Size=new Size(180,45)}){
+                    host.Controls.Add(button);host.Show();button.Milliseconds=()=>now;
+                    button.Click+=(s,e)=>taps++;button.TurboRequested+=(s,e)=>turbos++;
+                    NativeMouse(button,0x201);button.NativeClick();Check(taps==0,"early native Click escaped before release");now=1499;NativeMouse(button,0x202);Check(taps==1&&turbos==0,"short native press did not request Performance once");
+                    now=2000;NativeMouse(button,0x201);now=3500;button.PollHold();button.PollHold();now=3800;NativeMouse(button,0x202);
+                    Check(taps==1&&turbos==1,"timer hold repeated or release reverted to Performance");
+                    now=4000;NativeMouse(button,0x201);now=5600;NativeMouse(button,0x202);
+                    Check(taps==1&&turbos==2,"release lost a long hold when timer was delayed");
+                    now=6000;NativeMouse(button,0x201);button.Capture=false;now=8000;NativeMouse(button,0x202);
+                    Check(taps==1&&turbos==2,"stolen capture activated a mode");
+                    now=9000;button.SpaceDown();now=10500;button.PollHold();button.SpaceUp();Check(turbos==3&&taps==1,"Space hold reverted or duplicated");
+                    now=11000;button.SpaceDown();now=11200;button.SpaceUp();Check(taps==2,"short Space press failed");
+                    button.PerformClick();Check(taps==3,"hold suppression leaked into next keyboard/accessibility click");
+                    button.CanStart=()=>false;NativeMouse(button,0x201);now=14000;NativeMouse(button,0x202);Check(taps==3&&turbos==3,"busy button started another hold");
+                    host.Close();
+                }
+            });
+            test("Turbo command, live refresh, automatic cooling and partial failure keep UI and power policy consistent",()=>{
+                using(var form=new MainWindow(false)){
+                    var modes=new List<int>();form.SynchronizePower=(mode,enabled)=>modes.Add(mode);SetPrivateField(form,"modeSounds",false);
+                    int requested=-1;bool partial=false;
+                    form.ExecuteHardware=r=>{
+                        if(r.Action=="mode"){requested=r.Mode;if(partial)return new Reply{Ok=false,Data=new Dictionary<string,string>{{"mode","Performance"},{"cooling","Firmware auto"},{"partial","True"}}};return new Reply{Ok=true,Data=new Dictionary<string,string>{{"mode",PerformanceModes.Names[r.Mode]},{"cooling",r.Mode==3?"Full fan override":"Firmware auto"}}};}
+                        return new Reply{Ok=true,Data=new Dictionary<string,string>{{"mode","Performance"},{"cooling",r.Action=="auto"?"Firmware auto":"Full fan override"}}};
+                    };
+                    DrainUiTask(InvokeTask(form,"Run",new Request{Action="mode",Mode=3},null,false,false));
+                    var snapshot=(Dictionary<string,string>)PrivateField(form,"snapshot");
+                    Check(requested==3&&snapshot["mode"]=="Turbo"&&(int)PrivateField(form,"confirmedMode")==3&&modes.Last()==3,"Turbo did not reach hardware/UI/Windows policy");
+                    DrainUiTask(InvokeTask(form,"Run",new Request{Action="refresh"},null,false,false));Check(snapshot["mode"]=="Turbo","live/manual refresh erased Turbo");
+                    DrainUiTask(InvokeTask(form,"Run",new Request{Action="auto"},null,false,false));Check(snapshot["mode"]=="Performance"&&(int)PrivateField(form,"confirmedMode")==2&&modes.Last()==2,"auto cooling left Turbo policy or state active");
+                    partial=true;DrainUiTask(InvokeTask(form,"Run",new Request{Action="mode",Mode=3},null,false,false));
+                    Check(snapshot["mode"]=="Performance"&&(int)PrivateField(form,"confirmedMode")==2&&modes.Last()==2,"partial Turbo was presented as full success");
+                }
+            });
+            test("Turbo startup restoration requires matching owned Windows plan and confirmed fan override",()=>{
+                var previous=EnergySaver.Backend;var backend=new MockPowerBackend();string fixture=Path.Combine(Path.GetTempPath(),"GTBook-turbo-"+Guid.NewGuid().ToString("N"));
+                EnergySaver.Backend=backend;EnergySaver.CustomStoreDirectory=fixture;
+                try{
+                    EnergySaver.SaveOwnership(new TurboOwnership{Owned=true,TurboScheme=backend.ActiveScheme.ToString("D"),PreviousScheme=EnergySaver.BalancedScheme.ToString("D")});
+                    using(var form=new MainWindow(true)){
+                        InvokePrivate(form,"MergeHardwareReply",new Reply{Ok=true,Data=new Dictionary<string,string>{{"mode","Performance"},{"cooling","Full fan override"}}});
+                        Check(((Dictionary<string,string>)PrivateField(form,"snapshot"))["mode"]=="Turbo","owned Turbo was not restored in UI");
+                    }
+                    backend.ActiveScheme=Guid.NewGuid();
+                    using(var form=new MainWindow(true)){
+                        InvokePrivate(form,"MergeHardwareReply",new Reply{Ok=true,Data=new Dictionary<string,string>{{"mode","Performance"},{"cooling","Full fan override"}}});
+                        Check(((Dictionary<string,string>)PrivateField(form,"snapshot"))["mode"]=="Performance","manual fan override falsely became Turbo");
+                    }
+                }finally{EnergySaver.Backend=previous;EnergySaver.CustomStoreDirectory=null;if(Directory.Exists(fixture))Directory.Delete(fixture,true);}
+            });
+            test("Hardware reply transport preserves unconfirmed Turbo failure instead of overwriting it with success",()=>{
+                int address=0;
+                using(var oem=new OemProtocol((method,b)=>{if(b[15]==145&&b[13]==1)address=b[16];return b[15]==160&&b[13]==0&&address==0x40?2u:0u;}))
+                using(var devices=new NativeDevices()){
+                    SetPrivateField(devices,"oem",oem);
+                    var execute=typeof(Hardware).GetMethod("ExecuteDevice",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
+                    var reply=(Reply)execute.Invoke(null,new object[]{new Request{Action="mode",Mode=3},new Reply{Ok=true},devices});
+                    Check(!reply.Ok&&reply.Data["mode"]=="Performance"&&reply.Data.ContainsKey("partial"),"hardware dispatcher turned partial Turbo into success");
+                }
+                Check(!FeedbackNotice.Pending(new Request{Action="mode",Mode=3}).Detail.Contains("Full fans ON"),"pending Turbo claimed unverified fans");
+            });
+            test("App guide search covers shortcuts, every Extra animation and truthful physical-button limits",()=>{
+                Check(AppGuide.Topics.Select(topic=>topic.Id).Distinct().Count()==AppGuide.Topics.Count,"duplicate guide topic IDs");
+                Check(AppGuide.Find("Start here","F3 0.8").Any(topic=>topic.Id=="key-effects"),"cross-category shortcut search failed");
+                Check(AppGuide.Find("Shortcuts","usb charging").Any(topic=>topic.Id=="setting-usb"),"search was incorrectly trapped in the selected category");
+                Check(AppGuide.Find("Lighting"," ").All(topic=>topic.Category=="Lighting"),"blank query did not restore the category");
+                Check(AppGuide.Find("Lighting","no-such-feature-98765").Count==0,"empty results were not supported");
+                foreach(string name in ExtraEffects.Names)Check(AppGuide.Find("Start here",name).Any(topic=>topic.Title==name),"missing animation guide: "+name);
+                var physical=AppGuide.Topics.Single(topic=>topic.Id=="mode-physical");
+                Check(physical.Note.Contains("not supported")&&physical.Note.Contains("Turbo button"),"guide falsely advertised physical Turbo hold");
+                var gpu=AppGuide.Topics.Single(topic=>topic.Id=="setting-gpu");Check((gpu.Effect+gpu.Note).IndexOf("restart",StringComparison.OrdinalIgnoreCase)>=0,"GPU guide omitted restart");
+            });
+            test("App guide search and page controls remain usable and do not lose results",()=>{
+                using(var host=new Form{ShowInTaskbar=false,StartPosition=FormStartPosition.Manual,Location=new Point(-32000,-32000)})
+                using(var guide=new AppGuideView{Width=720}){
+                    host.Controls.Add(guide);host.Show();guide.SelectCategory("Shortcuts");guide.SearchBox.Text="animation";
+                    var expected=AppGuide.Find("Shortcuts","animation").Select(topic=>topic.Id).ToArray();var seen=new List<string>();
+                    Check(guide.ResultCount==expected.Length&&!guide.PreviousButton.Enabled,"search count or first-page state wrong");
+                    do{seen.AddRange(guide.VisibleTopicIds);if(!guide.NextButton.Enabled)break;guide.NextButton.PerformClick();}while(true);
+                    Check(seen.SequenceEqual(expected)&&guide.PreviousButton.Enabled,"paging skipped or repeated topics");
+                    guide.SearchBox.Text="no-such-feature-98765";Check(guide.ResultCount==0&&guide.VisibleTopicIds.Length==0&&!guide.NextButton.Enabled&&!guide.PreviousButton.Enabled,"empty-state navigation broke");
+                    guide.SelectCategory("Modes & fans");Check(guide.SearchBox.Text.Length==0&&guide.SelectedCategory=="Modes & fans"&&guide.VisibleTopicIds.Contains("mode-turbo"),"category did not clear search and restore modes");
+                    guide.Width=360;guide.CategoryChoice.SelectedItem="Lighting";Check(guide.SelectedCategory=="Lighting","compact category selector did not navigate");
+                    guide.SearchBox.Text="GPU";Check(Convert.ToString(guide.CategoryChoice.SelectedItem)=="All topics","search scope was misleading");
+                    guide.SearchBox.Clear();Check(Convert.ToString(guide.CategoryChoice.SelectedItem)=="Lighting","clearing search did not restore category");
+                    host.Close();
+                }
+            });
+            test("Device help guide fits compact and wide windows in both themes and preserves device information",()=>{
+                using(var form=new MainWindow(true))form.VerifyAppGuideLayout();
+            });
             output.AppendLine(passed+" passed, "+failed+" failed. Hardware was not changed.");
-            File.WriteAllText(report,output.ToString()); return failed==0?0:1;
+            File.WriteAllText(report,output.ToString());
+            if(Directory.Exists(Store.DirectoryPath))Directory.Delete(Store.DirectoryPath,true);
+            return failed==0?0:1;
+        }
+        static async System.Threading.Tasks.Task VerifyRearButtonCommands(MainWindow form){
+            form.lightingShowRear=true;
+            form.ShowPage("Lighting");
+            var state=(RearPresentation)PrivateField(form,"rearState");
+            var on=(Button)PrivateField(form,"rearOnButton");
+            var off=(Button)PrivateField(form,"rearOffButton");
+            var apply=(Button)PrivateField(form,"rearApplyButton");
+            var brightness=(TrackBar)PrivateField(form,"rearBright");
+            var effect=(ComboBox)PrivateField(form,"rearEffect");
+            var calls=new List<string>();
+            form.ExecuteHardware=r=>{
+                calls.Add(r.Action);
+                return new Reply{Ok=true,Data=new Dictionary<string,string>{{"rear-power",r.Action=="rear-off"?"Off":"On"}}};
+            };
+            SetPrivateField(form,"preview",false);
+            try{
+                Func<Button,System.Threading.Tasks.Task> click=async button=>{
+                    Check(button.Visible&&button.Enabled,"Expected an available "+button.Text+" button");
+                    button.PerformClick();
+                    var timer=Stopwatch.StartNew();
+                    while((bool)PrivateField(form,"rearBusy")&&timer.ElapsedMilliseconds<4000)
+                        await System.Threading.Tasks.Task.Delay(10);
+                    Check(!(bool)PrivateField(form,"rearBusy"),"Rear button action timed out");
+                };
+                state.ObservePower(false);InvokePrivate(form,"UpdateRearIndicator");
+                effect.SelectedItem="Breathing";brightness.Value=75;
+                Check(on.Enabled&&!off.Enabled&&!apply.Visible&&state.PowerOn==false&&calls.Count==0,"Editing powered the rear bar");
+                await click(on);
+                Check(!on.Enabled&&off.Enabled&&state.PowerOn==true&&calls.SequenceEqual(new[]{"rear"}),"Turn on failed");
+                brightness.Value=85;
+                Check(apply.Enabled&&calls.Count==1&&Store.Load("rear").Brightness==75,"Edit changed the device before Apply");
+                await click(apply);
+                await click(off);
+                Check(calls.SequenceEqual(new[]{"rear","rear","rear-off"}),"Unexpected hardware command sequence");
+                var saved=Store.Load("rear");
+                Check(on.Enabled&&!off.Enabled&&saved.Brightness==85&&saved.RearPowerEnabled==false,"Turn off lost the selected brightness or power choice");
+            }finally{
+                SetPrivateField(form,"preview",true);
+                foreach(string file in new[]{"rear.json","rear.json.bak","rear-power-enabled.txt","rear-power-enabled.txt.bak"})
+                    File.Delete(Path.Combine(Store.DirectoryPath,file));
+            }
         }
         static void Check(bool ok,string message){if(!ok)throw new Exception(message);}
+        static object PrivateField(object target,string name){return target.GetType().GetField(name,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(target);}
+        static void SetPrivateField(object target,string name,object value){target.GetType().GetField(name,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).SetValue(target,value);}
+        static object InvokePrivate(object target,string name,params object[] args){return target.GetType().GetMethod(name,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Invoke(target,args);}
+        static System.Threading.Tasks.Task InvokeTask(object target,string name,params object[] args){return (System.Threading.Tasks.Task)InvokePrivate(target,name,args);}
+        static void DrainUiTask(System.Threading.Tasks.Task task){var watch=Stopwatch.StartNew();while(!task.IsCompleted&&watch.ElapsedMilliseconds<5000){Application.DoEvents();Thread.Sleep(1);}Check(task.IsCompleted,"UI operation timed out");task.GetAwaiter().GetResult();}
+        [System.Runtime.InteropServices.DllImport("user32.dll")]static extern IntPtr SendMessage(IntPtr window,int message,IntPtr wParam,IntPtr lParam);
+        static void NativeMouse(Control button,int message){SendMessage(button.Handle,message,new IntPtr(message==0x201?1:0),new IntPtr((10<<16)|10));}
+        sealed class HoldButtonProbe : HoldModeButton {
+            public void NativeClick(){base.OnClick(EventArgs.Empty);}
+            public void SpaceDown(){base.OnKeyDown(new KeyEventArgs(Keys.Space));}
+            public void SpaceUp(){base.OnKeyUp(new KeyEventArgs(Keys.Space));}
+        }
         static int Distance(System.Drawing.Color a,System.Drawing.Color b){return Math.Max(Math.Abs(a.R-b.R),Math.Max(Math.Abs(a.G-b.G),Math.Abs(a.B-b.B)));}
         sealed class SliderWheelProbe : WheelSafeTrackBar {public void Wheel(int delta,bool horizontal){var message=System.Windows.Forms.Message.Create(Handle,horizontal?0x020E:0x020A,new IntPtr(delta<<16),IntPtr.Zero);base.WndProc(ref message);}}
         sealed class ComboWheelProbe : WheelSafeComboBox {public void Wheel(int delta,bool horizontal){var message=System.Windows.Forms.Message.Create(Handle,horizontal?0x020E:0x020A,new IntPtr(delta<<16),IntPtr.Zero);base.WndProc(ref message);}}
@@ -1683,6 +2154,8 @@ namespace GTBook {
             public Dictionary<Guid, string> SchemeNames = new Dictionary<Guid, string>();
             public List<Guid> Schemes = new List<Guid>();
             public int SetActiveSchemeCalls = 0;
+            public Func<Guid,bool> ActivationAllowed;
+            public bool FailRead;
 
             public MockPowerBackend() {
                 Schemes.Add(EnergySaver.BalancedScheme);
@@ -1695,9 +2168,10 @@ namespace GTBook {
                 SchemeNames[ActiveScheme] = "My Custom Scheme";
             }
 
-            public Guid GetActiveScheme() { return ActiveScheme; }
+            public Guid GetActiveScheme() { return FailRead?Guid.Empty:ActiveScheme; }
             public bool SetActiveScheme(Guid scheme) {
                 SetActiveSchemeCalls++;
+                if(ActivationAllowed!=null&&!ActivationAllowed(scheme))return false;
                 ActiveScheme = scheme;
                 if (!Schemes.Contains(scheme)) Schemes.Add(scheme);
                 return true;

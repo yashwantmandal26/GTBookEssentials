@@ -10,23 +10,23 @@ using System.Windows.Forms;
 
 namespace GTBook {
     public static class DisplayBrightness {
-        static int activeTarget = -1;
-        static long lastChangeTicks = 0;
         static readonly object sync = new object();
         public static int Clamp(int current,int delta){return Math.Max(0,Math.Min(100,current+delta));}
         public static int Read(){using(var q=new ManagementObjectSearcher(@"root\wmi","SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=True"))using(var rows=q.Get()){var monitor=rows.Cast<ManagementObject>().FirstOrDefault();if(monitor==null)throw new IOException("Internal-display brightness is unavailable.");return Convert.ToInt32(monitor["CurrentBrightness"]);}}
+        internal static Reply ReadReply(){return BrightnessReply(Read());}
+        static Reply BrightnessReply(int percent){
+            var reply=new Reply{Ok=true,Message="Screen brightness · "+percent+"%"};
+            reply.Data["display-brightness"]=percent.ToString();
+            return reply;
+        }
         public static Reply Change(int delta){
             lock(sync){
                 var scope=new ManagementScope(@"\\.\root\wmi");scope.Connect();
                 string instance;int before;
                 using(var q=new ManagementObjectSearcher(scope,new ObjectQuery("SELECT InstanceName,CurrentBrightness FROM WmiMonitorBrightness WHERE Active=True")))
                 using(var rows=q.Get()) {var monitor=rows.Cast<ManagementObject>().FirstOrDefault();if(monitor==null)throw new IOException("Windows does not expose brightness control for the internal display.");instance=Convert.ToString(monitor["InstanceName"]);before=Convert.ToInt32(monitor["CurrentBrightness"]);}
-                long now=Stopwatch.GetTimestamp();
-                double elapsedMs=(lastChangeTicks>0)?(now-lastChangeTicks)*1000.0/Stopwatch.Frequency:999999;
-                int baseBrightness=(activeTarget>=0&&elapsedMs<3500)?activeTarget:before;
-                int target=Clamp(baseBrightness,delta);
-                activeTarget=target;
-                lastChangeTicks=Stopwatch.GetTimestamp();
+                int target=Clamp(before,delta);
+                if(target==before)return BrightnessReply(before);
                 bool found=false;
                 using(var q=new ManagementObjectSearcher(scope,new ObjectQuery("SELECT * FROM WmiMonitorBrightnessMethods")))
                 using(var rows=q.Get()) foreach(ManagementObject method in rows){
@@ -35,12 +35,8 @@ namespace GTBook {
                     break;
                 }
                 if(!found)throw new IOException("The active display has no matching brightness method.");
-                using(var q=new ManagementObjectSearcher(scope,new ObjectQuery("SELECT InstanceName,CurrentBrightness FROM WmiMonitorBrightness WHERE Active=True")))
-                for(int attempt=0;attempt<4;attempt++){
-                    using(var rows=q.Get())foreach(ManagementObject monitor in rows)if(Convert.ToString(monitor["InstanceName"])==instance&&Convert.ToInt32(monitor["CurrentBrightness"])==target){var ok=new Reply{Ok=true,Message="Screen brightness · "+target+"%"};ok.Data["display-brightness"]=target.ToString();return ok;}
-                    Thread.Sleep(25);
-                }
-                var reply=new Reply{Ok=true,Message="Screen brightness · "+target+"%"};reply.Data["display-brightness"]=target.ToString();return reply;
+                // Windows reports the effective brightness through the display observer.
+                return BrightnessReply(target);
             }
         }
     }

@@ -1,11 +1,14 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
 using System.Diagnostics;
 using System.IO;
 using System.Media;
 using System.Text;
 using System.Windows.Forms;
+using System.Runtime.InteropServices;
 
 namespace GTBook {
     public enum FeedbackKind { Message,Mode,Brightness,Keyboard,Error,KeyboardBrightness }
@@ -15,6 +18,7 @@ namespace GTBook {
         public int Percent=-1,Mode=-1,RequestedMode=-1;
         public Color[] Zones;
         public bool IsPending;
+        public bool IsPassive;
         private string customControlLabel;
         public string ControlLabel{
             get{
@@ -24,7 +28,7 @@ namespace GTBook {
             set{customControlLabel=value;}
         }
         public static FeedbackNotice Pending(Request request){
-            if(request.Action=="mode")return new FeedbackNotice{Kind=FeedbackKind.Mode,Title=PerformanceModes.Names[request.Mode]+" mode",Detail=request.Mode==3?"Ultimate Performance · Full fans ON":"",Mode=-1,RequestedMode=request.Mode,IsPending=true};
+            if(request.Action=="mode")return new FeedbackNotice{Kind=FeedbackKind.Mode,Title=PerformanceModes.Names[request.Mode]+" mode",Detail="",Mode=-1,RequestedMode=request.Mode,IsPending=true};
             if(request.Action=="screen-brightness")return new FeedbackNotice{Kind=FeedbackKind.Brightness,Title="Screen brightness",Detail="",IsPending=true};
             if(request.Action=="rear-off"||request.Action=="rear"||request.Action=="rear-music"){
                 var rn=new FeedbackNotice{Kind=FeedbackKind.KeyboardBrightness,Title=request.Action=="rear-off"||request.Brightness==0?"Off":request.Brightness+"%",Percent=request.Brightness,IsPending=true};
@@ -94,62 +98,121 @@ namespace GTBook {
         public void Dispose(){foreach(var player in players){player.Stop();player.Dispose();}foreach(var stream in streams)stream.Dispose();}
     }
     public sealed class ShortcutToast : Form {
+        [DllImport("user32.dll")]static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
+        [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll",SetLastError=true)]static extern bool UpdateLayeredWindow(IntPtr window,IntPtr destination,ref Point position,ref Size size,IntPtr source,ref Point origin,int key,ref LayerBlend blend,int flags);
+        [DllImport("gdi32.dll")]static extern IntPtr CreateCompatibleDC(IntPtr dc);
+        [DllImport("gdi32.dll")]static extern IntPtr SelectObject(IntPtr dc,IntPtr obj);
+        [DllImport("gdi32.dll")]static extern bool DeleteDC(IntPtr dc);
+        [DllImport("gdi32.dll")]static extern bool DeleteObject(IntPtr obj);
+        [StructLayout(LayoutKind.Sequential)]
+        struct LayerBlend {public byte Operation,Flags,Opacity,AlphaFormat;}
         public const float VisualScale=.66424f;
+        internal static readonly Size BrightnessSize=new Size(282,76);
+        static readonly Size KeyboardSize=new Size(288,96);
+        static readonly Size StandardToastSize=new Size(319,109);
         readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer();readonly Stopwatch elapsed=Stopwatch.StartNew();
         readonly PopupMotion motion=new PopupMotion();readonly bool renderOnly;
         FeedbackNotice notice=new FeedbackNotice();
         float brightnessFontSize;int brightnessFontDpi;Size brightnessFontClient;
+        internal double PopupOpacity{get;private set;}
+        bool IsMeter{get{return notice.Kind==FeedbackKind.Brightness||notice.Kind==FeedbackKind.KeyboardBrightness;}}
         internal int DisplayedPercent{get{return notice.Percent;}}
+        internal FeedbackKind DisplayedKind{get{return notice.Kind;}}
         protected override bool ShowWithoutActivation{get{return true;}}
-        protected override CreateParams CreateParams{get{var p=base.CreateParams;p.ExStyle|=0x08000000|0x80;return p;}}
+        protected override CreateParams CreateParams{get{var p=base.CreateParams;p.ExStyle|=0x08000000|0x80000|0x80;return p;}}
         public ShortcutToast(bool renderOnly=false){
             this.renderOnly=renderOnly;
-            FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;ShowInTaskbar=false;TopMost=true;DoubleBuffered=true;AutoScaleMode=AutoScaleMode.Dpi;ClientSize=new Size(319,109);BackColor=Theme.Ivory;
-            UpdateShape();
-            timer.Interval=16;timer.Tick+=(s,e)=>{double ms=elapsed.Elapsed.TotalMilliseconds;if(motion.Expired(ms)){Hide();timer.Stop();return;}double alpha=Math.Max(.01,motion.Opacity(ms));if(Math.Abs(Opacity-alpha)>.001)Opacity=alpha;Invalidate();timer.Interval=motion.NextTick(ms);};
+            FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;ShowInTaskbar=false;TopMost=true;AutoScaleMode=AutoScaleMode.None;ClientSize=StandardToastSize;
+            timer.Interval=16;timer.Tick+=(s,e)=>{double ms=elapsed.Elapsed.TotalMilliseconds;if(motion.Expired(ms)){Hide();timer.Stop();return;}DrawLayer(ms);timer.Interval=motion.NextTick(ms);};
         }
-        void UpdateShape(){if(Width<=0||Height<=0)return;using(var path=Theme.Round(new RectangleF(0,0,Width,Height),23*DeviceDpi/96f*VisualScale)){var previous=Region;Region=new Region(path);if(previous!=null)previous.Dispose();}}
-        void PlacePopup(){if(renderOnly)return;var screen=Screen.PrimaryScreen??Screen.FromHandle(Handle);Location=PopupLayout.BottomCenter(screen.WorkingArea,Size,(int)(36*DeviceDpi/96f));}
-        protected override void OnShown(EventArgs e){base.OnShown(e);PlacePopup();}
-        protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);UpdateShape();if(Visible)PlacePopup();}
+        void SizeForNotice(){
+            var size=IsMeter?BrightnessSize:notice.Kind==FeedbackKind.Keyboard?KeyboardSize:StandardToastSize;
+            float scale=DeviceDpi/96f;
+            ClientSize=new Size((int)Math.Round(size.Width*scale),(int)Math.Round(size.Height*scale));
+        }
+        void PlacePopup(){if(renderOnly)return;var active=GetForegroundWindow();var screen=active==IntPtr.Zero?Screen.PrimaryScreen:Screen.FromHandle(active);if(screen!=null)Location=PopupLayout.BottomCenter(screen.WorkingArea,Size,(int)(36*DeviceDpi/96f));}
+        void Present(double now){
+            var handle=Handle;SizeForNotice();PlacePopup();DrawLayer(now);
+            if(!Visible)Show();
+            // Other topmost windows and desktop transitions can obscure a still-visible Form.
+            if(!renderOnly)SetWindowPos(handle,new IntPtr(-1),0,0,0,0,0x0010|0x0001|0x0002|0x0040);
+            timer.Interval=16;timer.Start();
+        }
+        void DrawLayer(double now){
+            PopupOpacity=motion.Opacity(now);
+            using(var frame=RenderFrame(now)){
+                IntPtr bitmap=frame.GetHbitmap(Color.FromArgb(0)),dc=CreateCompatibleDC(IntPtr.Zero);
+                try{
+                    if(dc==IntPtr.Zero)return;
+                    IntPtr previous=SelectObject(dc,bitmap);
+                    try{
+                        var position=Location;var size=ClientSize;var origin=Point.Empty;
+                        var blend=new LayerBlend{Opacity=(byte)Math.Round(PopupOpacity*255),AlphaFormat=1};
+                        if(!UpdateLayeredWindow(Handle,IntPtr.Zero,ref position,ref size,dc,ref origin,0,ref blend,2))
+                            Store.Log("Shortcut popup: "+Marshal.GetLastWin32Error());
+                    }finally{SelectObject(dc,previous);}
+                }finally{if(dc!=IntPtr.Zero)DeleteDC(dc);DeleteObject(bitmap);}
+            }
+        }
+        internal Bitmap RenderFrame(double now){
+            float d=DeviceDpi/96f;
+            var bounds=new RectangleF(0,0,ClientSize.Width,ClientSize.Height);
+            // TextRenderer needs an opaque surface. Composite it through one antialiased
+            // outline so the desktop shows through the edge pixels at every DPI.
+            using(var content=new Bitmap(ClientSize.Width,ClientSize.Height,PixelFormat.Format24bppRgb)){
+                content.SetResolution(DeviceDpi,DeviceDpi);
+                using(var g=Graphics.FromImage(content)){
+                    g.SmoothingMode=SmoothingMode.AntiAlias;
+                    g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
+                    if(IsMeter)PaintBrightness(g,now);
+                    else PaintNotice(g);
+                }
+                var frame=new Bitmap(content.Width,content.Height,PixelFormat.Format32bppPArgb);
+                using(var g=Graphics.FromImage(frame))using(var texture=new TextureBrush(content))using(var path=Theme.Round(bounds,IsMeter?13*d:15*d)){
+                    g.SmoothingMode=SmoothingMode.AntiAlias;
+                    g.FillPath(texture,path);
+                }
+                return frame;
+            }
+        }
         public void Notify(string message,int percent=-1){Notify(new FeedbackNotice{Title=message,Kind=percent>=0?FeedbackKind.Brightness:FeedbackKind.Message,Percent=percent});}
         public void Notify(FeedbackNotice value){
+            if(IsDisposed)return;
             double now=elapsed.Elapsed.TotalMilliseconds;bool visible=Visible;
-            if(visible&&value.IsPending&&value.Kind==FeedbackKind.Brightness&&notice.Kind==FeedbackKind.Brightness&&notice.Percent>=0){motion.Hold(now);timer.Interval=motion.NextTick(now);timer.Start();return;}
+            if(value.Kind==FeedbackKind.Brightness&&value.IsPending&&(!visible||notice.Kind!=FeedbackKind.Brightness||notice.Percent<0))return;
+            if(value.IsPassive&&visible&&!motion.Expired(now)&&(notice.Kind==FeedbackKind.Brightness||notice.Kind==FeedbackKind.KeyboardBrightness))return;
+            if(visible&&value.IsPending&&value.Kind==FeedbackKind.Brightness&&notice.Kind==FeedbackKind.Brightness&&notice.Percent>=0){motion.Hold(now);Present(now);return;}
             motion.Update(now,visible,value.Percent,value.IsPending?10000:2400);notice=value;AccessibleName=value.Title+(value.Kind==FeedbackKind.Brightness&&value.Percent>=0?" "+value.Percent+"%":"")+" "+value.Detail;
-            var handle=Handle;PlacePopup();Opacity=Math.Max(.01,motion.Opacity(now));
-            if(!visible){Show();PlacePopup();}Invalidate();timer.Interval=16;timer.Start();
+            Present(now);
         }
-        void TextAt(Graphics g,string text,float size,FontStyle style,RectangleF rect,Color color,TextFormatFlags flags=TextFormatFlags.EndEllipsis){using(var font=new Font("Segoe UI",size*VisualScale,style))TextRenderer.DrawText(g,text,font,Rectangle.Round(rect),color,TextFormatFlags.NoPrefix|flags);}
+        void TextAt(Graphics g,string text,float size,FontStyle style,RectangleF rect,Color color,TextFormatFlags flags=TextFormatFlags.EndEllipsis){
+            using(var font=new Font("Segoe UI",size*VisualScale,style))
+            using(var brush=new SolidBrush(color))
+            using(var format=new StringFormat(StringFormat.GenericTypographic)){
+                if((flags&TextFormatFlags.SingleLine)!=0)format.FormatFlags|=StringFormatFlags.NoWrap;
+                if((flags&TextFormatFlags.Right)!=0)format.Alignment=StringAlignment.Far;
+                if((flags&TextFormatFlags.VerticalCenter)!=0)format.LineAlignment=StringAlignment.Center;
+                format.Trimming=StringTrimming.EllipsisCharacter;
+                g.DrawString(text,font,brush,rect,format);
+            }
+        }
         internal static float FittedTitleSize(Graphics g,string text,RectangleF rect){
             for(float size=25;size>=14;size-=.5f)using(var font=new Font("Segoe UI",size*VisualScale,FontStyle.Bold)){
                 var measured=TextRenderer.MeasureText(g,text,font,new Size(int.MaxValue,int.MaxValue),TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
                 if(measured.Width<=rect.Width&&measured.Height<=rect.Height)return size;
             }return 14;
         }
-        protected override void OnPaint(PaintEventArgs e){
-            if(notice.Kind==FeedbackKind.Brightness||notice.Kind==FeedbackKind.KeyboardBrightness){PaintBrightness(e.Graphics);return;}
-            var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.Clear(BackColor);float s=DeviceDpi/96f*VisualScale;
-            var outer=new RectangleF(.5f*s,.5f*s,Width-s,Height-s);
-            using(var path=Theme.Round(outer,23*s))using(var border=new LinearGradientBrush(outer,Color.FromArgb(255,181,45),Color.FromArgb(255,83,18),35f))g.FillPath(border,path);
-            var inner=outer;inner.Inflate(-3*s,-3*s);using(var path=Theme.Round(inner,20*s))using(var fill=new SolidBrush(Theme.White))g.FillPath(fill,path);
+        void PaintNotice(Graphics g){
+            float s=DeviceDpi/96f*VisualScale;
+            g.Clear(Theme.Edge);
+            var inner=new RectangleF(1.5f*s,1.5f*s,Width-3*s,Height-3*s);
+            using(var path=Theme.Round(inner,21*s))using(var fill=new SolidBrush(Theme.White))g.FillPath(fill,path);
             var tile=new RectangleF(19*s,20*s,54*s,54*s);using(var path=Theme.Round(tile,16*s))using(var fill=new SolidBrush(Theme.Pearl))g.FillPath(fill,path);
             DrawIcon(g,new RectangleF(31*s,32*s,30*s,30*s),s);
-            bool keyboard=notice.Kind==FeedbackKind.Keyboard||notice.Kind==FeedbackKind.KeyboardBrightness;
-            bool screen=notice.Kind==FeedbackKind.Brightness;
-            if(keyboard||screen){
-                var title=PopupLayout.KeyboardTitle(ClientSize,s);
-                if(notice.ControlLabel.Length>0){
-                    TextAt(g,notice.ControlLabel,12,FontStyle.Bold,new RectangleF(91*s,14*s,Width-113*s,24*s),Theme.OrangeInk);
-                    title=new RectangleF(91*s,40*s,Width-113*s,46*s);
-                }
-                string primary=screen?(notice.Percent<0?"…":notice.Percent+"%"):notice.Title;
-                TextAt(g,primary,FittedTitleSize(g,primary,title),FontStyle.Bold,title,Theme.Ink,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter);
-            }else{
-                var title=PopupLayout.KeyboardTitle(ClientSize,s);
-                TextAt(g,notice.Title,FittedTitleSize(g,notice.Title,title),FontStyle.Bold,title,Theme.Ink,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter);
-                if(notice.Kind==FeedbackKind.Error)TextAt(g,notice.Detail,9,FontStyle.Regular,new RectangleF(90*s,82*s,Width-111*s,34*s),Theme.Muted);
-            }
+            var title=PopupLayout.KeyboardTitle(ClientSize,s);
+            TextAt(g,notice.Title,FittedTitleSize(g,notice.Title,title),FontStyle.Bold,title,Theme.Ink,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter);
+            if(notice.Kind==FeedbackKind.Error)TextAt(g,notice.Detail,9,FontStyle.Regular,new RectangleF(90*s,82*s,Width-111*s,50*s),Theme.Muted);
             float y=120*s;
             if(notice.Kind==FeedbackKind.Mode){
                 string[] names={"Quiet","Balanced","Performance","Turbo"};float cell=(Width-40*s)/4;
@@ -159,42 +222,37 @@ namespace GTBook {
                     using(var path=Theme.Round(pill,10*s))using(var brush=new SolidBrush(color))g.FillPath(brush,path);
                 }
             }else if(notice.Kind==FeedbackKind.Keyboard&&notice.Zones!=null){
+                y=110*s;
                 float cell=(Width-44*s)/4;for(int z=0;z<4;z++)for(int row=0;row<2;row++){
                     var key=new RectangleF(22*s+z*cell,y+row*13*s,cell-7*s,10*s);
                     using(var path=Theme.Round(key,3*s))using(var brush=new SolidBrush(notice.Zones[z]))g.FillPath(brush,path);
                 }
-            }else if(notice.Percent>=0||notice.Kind==FeedbackKind.Brightness){
-                bool keyboardBrightness=notice.Kind==FeedbackKind.KeyboardBrightness;bool primaryBrightness=keyboardBrightness||notice.Kind==FeedbackKind.Brightness;
-                var bar=new RectangleF(22*s,y+3*s,Width-(primaryBrightness?44:105)*s,keyboardBrightness?13*s:10*s);using(var path=Theme.Round(bar,5*s))using(var brush=new SolidBrush(Theme.Pearl))g.FillPath(brush,path);
-                bar.Width*=(float)Math.Max(0,Math.Min(100,motion.Percent(elapsed.Elapsed.TotalMilliseconds)))/100f;if(bar.Width>0)using(var path=Theme.Round(bar,5*s))using(var brush=new LinearGradientBrush(bar,Color.FromArgb(255,175,36),Color.FromArgb(255,91,18),0f))g.FillPath(brush,path);
-                if(!primaryBrightness)TextAt(g,notice.Percent<0?"…":notice.Percent+"%",12,FontStyle.Bold,new RectangleF(Width-76*s,y-5*s,55*s,28*s),Theme.Ink,TextFormatFlags.Right);
             }
         }
         internal static RectangleF[] BrightnessLayout(Size size,float d){
-            return new[]{new RectangleF(14*d,18*d,38*d,38*d),new RectangleF(64*d,15*d,size.Width-169*d,44*d),new RectangleF(size.Width-105*d,12*d,90*d,50*d),new RectangleF(16*d,size.Height-26*d,size.Width-32*d,7*d)};
+            return new[]{new RectangleF(12*d,12*d,32*d,32*d),new RectangleF(50*d,11*d,size.Width-130*d,34*d),new RectangleF(size.Width-77*d,9*d,64*d,38*d),new RectangleF(13*d,size.Height-18*d,size.Width-26*d,5*d)};
         }
         internal static float BrightnessValueSize(Graphics g,string value,RectangleF rect){
-            for(float size=24;size>=16;size-=.5f)using(var font=new Font("Segoe UI",size,FontStyle.Bold)){
+            for(float size=18;size>=13;size-=.5f)using(var font=new Font("Segoe UI",size,FontStyle.Bold)){
                 var measured=TextRenderer.MeasureText(g,value,font,new Size(int.MaxValue,int.MaxValue),TextFormatFlags.SingleLine|TextFormatFlags.NoPadding);
                 if(measured.Width<=rect.Width&&measured.Height<=rect.Height)return size;
-            }return 16;
+            }return 13;
         }
-        void PaintBrightness(Graphics g){
-            float d=DeviceDpi/96f;g.SmoothingMode=SmoothingMode.AntiAlias;g.Clear(BackColor);
-            var outer=new RectangleF(.5f*d,.5f*d,Width-d,Height-d);
-            using(var path=Theme.Round(outer,15*d))using(var border=new LinearGradientBrush(outer,Color.FromArgb(255,204,143),Color.FromArgb(244,119,42),30f))g.FillPath(border,path);
-            var inner=outer;inner.Inflate(-1.5f*d,-1.5f*d);
-            using(var path=Theme.Round(inner,13.5f*d))using(var fill=new LinearGradientBrush(inner,Theme.White,Theme.Ivory,80f))g.FillPath(fill,path);
+        void PaintBrightness(Graphics g,double now){
+            float d=DeviceDpi/96f;
+            g.Clear(Theme.Edge);
+            var inner=new RectangleF(d,d,Width-2*d,Height-2*d);
+            using(var path=Theme.Round(inner,12*d))using(var fill=new LinearGradientBrush(inner,Theme.White,Theme.Ivory,90f))g.FillPath(fill,path);
             var layout=BrightnessLayout(ClientSize,d);
             using(var path=Theme.Round(layout[0],12*d))using(var fill=new LinearGradientBrush(layout[0],Theme.White,Theme.Pearl,60f))g.FillPath(fill,path);
-            DrawIcon(g,new RectangleF(21*d,25*d,24*d,24*d),.8f*d);
-            TextAt(g,notice.ControlLabel.Replace(" ","\n"),9.5f/VisualScale,FontStyle.Bold,layout[1],Theme.Muted,TextFormatFlags.WordBreak|TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter);
+            DrawIcon(g,new RectangleF(18*d,18*d,20*d,20*d),.67f*d);
+            TextAt(g,notice.ControlLabel,9f/VisualScale,FontStyle.Bold,layout[1],Theme.Muted,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter);
             string value=notice.Percent<0?"…":notice.Kind==FeedbackKind.KeyboardBrightness&&notice.Percent==0?"Off":notice.Percent+"%";
             if(brightnessFontDpi!=DeviceDpi||brightnessFontClient!=ClientSize){brightnessFontSize=BrightnessValueSize(g,"100%",layout[2]);brightnessFontDpi=DeviceDpi;brightnessFontClient=ClientSize;}
             TextAt(g,value,brightnessFontSize/VisualScale,FontStyle.Bold,layout[2],Theme.Ink,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.Right|TextFormatFlags.VerticalCenter);
-            var track=layout[3];using(var path=Theme.Round(track,3.5f*d))using(var fill=new SolidBrush(Theme.Pearl))g.FillPath(fill,path);
-            track.Width*=(float)Math.Max(0,Math.Min(100,motion.Percent(elapsed.Elapsed.TotalMilliseconds)))/100f;
-            if(track.Width>0)using(var path=Theme.Round(track,3.5f*d))using(var fill=new LinearGradientBrush(track,Color.FromArgb(255,184,75),Color.FromArgb(246,113,32),0f))g.FillPath(fill,path);
+            var track=layout[3];using(var path=Theme.Round(track,2.5f*d))using(var fill=new SolidBrush(Theme.Pearl))g.FillPath(fill,path);
+            track.Width*=(float)Math.Max(0,Math.Min(100,motion.Percent(now)))/100f;
+            if(track.Width>0)using(var path=Theme.Round(track,2.5f*d))using(var fill=new LinearGradientBrush(track,Color.FromArgb(255,184,75),Color.FromArgb(246,113,32),0f))g.FillPath(fill,path);
         }
         void DrawIcon(Graphics g,RectangleF r,float scale){
             using(var pen=new Pen(Color.FromArgb(214,88,15),2.4f*scale)){
@@ -211,12 +269,16 @@ namespace GTBook {
         }
         public static void RenderExamples(string directory){
             Directory.CreateDirectory(directory);using(var toast=new ShortcutToast(true)){
-                toast.Location=new Point(-32000,-32000);toast.Show();toast.timer.Stop();toast.Opacity=1;
+                var handle=toast.Handle;
                 for(int i=0;i<11;i++){
                     Request r=i<3?new Request{Action="mode",Mode=i}:new Request{Action=i==3?"screen-brightness":"keyboard",Effect=i==5?"Clock":"Rainbow",Brightness=i==5?50:i==6?0:100};var reply=new Reply{Ok=true};if(i<3)reply.Data["mode"]=new[]{"Quiet","Balanced","Performance"}[i];else reply.Data["display-brightness"]="70";
                     if(i==5||i==6)r.Feedback="keyboard-brightness";if(i==7)r.Effect="Magnetic Slingshot";if(i==8)r.Effect="Orbital Eclipse";
                     if(i==9){r.Action="mode";r.Mode=2;}if(i==10)r.Feedback="keyboard-brightness";
-                    toast.notice=i>=9?FeedbackNotice.Pending(r):FeedbackNotice.Applied(r,reply);toast.motion.Update(toast.elapsed.Elapsed.TotalMilliseconds,false,toast.notice.Percent);using(var image=new Bitmap(toast.Width,toast.Height)){toast.DrawToBitmap(image,new Rectangle(0,0,image.Width,image.Height));image.Save(Path.Combine(directory,"Toast-"+i+".png"));}
+                    toast.notice=i>=9?FeedbackNotice.Pending(r):FeedbackNotice.Applied(r,reply);
+                    toast.SizeForNotice();
+                    double now=toast.elapsed.Elapsed.TotalMilliseconds;
+                    toast.motion.Update(now,false,toast.notice.Percent);
+                    using(var image=toast.RenderFrame(now))image.Save(Path.Combine(directory,"Toast-"+i+".png"));
                 }
             }
         }

@@ -22,6 +22,7 @@ jobs:
         run: |
           $tag = $env:GITHUB_REF_NAME
           $fullVer = $tag -replace '^[vV]', ''
+          if ($fullVer -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$') { throw "Invalid release tag '$tag'." }
           $ver = $fullVer -replace '[-+].*$', ''
           $rawParts = $ver.Split('.')
           $parts = @()
@@ -32,12 +33,12 @@ jobs:
           }
           while ($parts.Count -lt 4) { $parts += 0 }
           $asmVer = ($parts[0..3] -join '.')
-          (Get-Content .\Build-Release.ps1 -Raw) -replace "\`$version\s*=\s*'[^']*'", "`$version='$ver'" | Set-Content .\Build-Release.ps1 -NoNewline
           $id = Get-Content .\src\AppIdentity.cs -Raw
           $id = $id -replace 'AssemblyVersion\("[^"]*"\)', "AssemblyVersion(`"$asmVer`")"
           $id = $id -replace 'AssemblyFileVersion\("[^"]*"\)', "AssemblyFileVersion(`"$asmVer`")"
           $id = $id -replace 'AssemblyInformationalVersion\("[^"]*"\)', "AssemblyInformationalVersion(`"$fullVer`")"
           $id | Set-Content .\src\AppIdentity.cs -NoNewline
+          (Get-Content .\app.manifest -Raw) -replace 'assemblyIdentity version="[^"]*"', "assemblyIdentity version=`"$asmVer`"" | Set-Content .\app.manifest -NoNewline
       - name: Test and package
         shell: powershell
         env:
@@ -86,7 +87,7 @@ jobs:
           try {
             cmd /c "gh release view $tag --repo $repo >nul 2>&1"
             $exists = ($LASTEXITCODE -eq 0)
-            $isPrerelease = ($tag -match '-(rc|beta|alpha|preview)')
+            $isPrerelease = (($tag -split '\+', 2)[0] -match '-')
             if ($exists) {
               & gh release upload $tag @assets --repo $repo --clobber
             } else {

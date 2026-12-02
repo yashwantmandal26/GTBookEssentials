@@ -37,7 +37,9 @@ All five use Colour 1 and Colour 2. Identical selections stay that colour. Zoom 
 
 ## Rendering and validation
 
-Every animation is computed as four colours and uses the existing static-zone HID packets. No per-key lighting, vertical movement, key reactions or native firmware effect is implied. Each effect loops after six seconds at speed 4; speeds 1–9 scale time within the existing bounds. Hardware remains on the existing 67 ms schedule, with unchanged stop/ownership checks and 200 ms live transition blending.
+Every animation is computed as four colours and uses the existing static-zone HID packets. No per-key lighting, vertical movement, key reactions or native firmware effect is implied. Each effect loops after six seconds of animation time at speed 4; speeds 1–9 scale time within the existing bounds. Hardware remains on the existing 67 ms schedule, with unchanged stop/ownership checks and 200 ms live transition blending.
+
+The 17 November 2026 local colour-continuity patch bounds each animation-time step to 67 ms. A delayed HID write or scheduling pause therefore slows motion temporarily instead of skipping directly to a distant colour. Owner/conflict checks continue to use real elapsed time. This fixes the reproduced software discontinuity; physical keyboard confirmation remains pending. Effect artwork and palettes are unchanged by this timing patch. See `COLOUR_CONTINUITY_CHECK.md`.
 
 The preview and device output share `ExtraEffects.Frame`. All RGB interpolation follows hue to retain saturation instead of mixing through grey; neutral user choices remain available. The keyboard preview uses a dark bed and low-opacity zone diffusion to make the four coloured regions easier to read.
 

@@ -15,6 +15,7 @@ namespace GTBook {
             else Update(milliseconds,true,(int)targetPercent,lifetime);
         }
         public void Update(double milliseconds,bool visible,int percent,int lifetime=2400){
+            visible=visible&&!Expired(milliseconds);
             double alpha=visible?Opacity(milliseconds):1;
             double before=visible?Percent(milliseconds):percent;
             appeared=milliseconds;deadline=milliseconds+lifetime;fromOpacity=alpha;

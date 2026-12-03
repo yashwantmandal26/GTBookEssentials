@@ -75,15 +75,18 @@ namespace GTBook {
         }
         public Color[] Frame(double seconds){
             double phase=(Math.Max(0,seconds-phaseOrigin)*ExtraEffects.SpeedScale(target.Speed)+phaseOffset)/ExtraEffects.SpeedScale(target.Speed);
-            var desired=sampleDisplay!=null&&DisplayColourSync.Contains(target.Effect)?sampleDisplay(target):ExtraEffects.Frame(target,phase);
+            bool screenSync=DisplayColourSync.Contains(target.Effect);
+            var desired=sampleDisplay!=null&&screenSync?sampleDisplay(target):ExtraEffects.Frame(target,phase);
             double x=from==null?1:Math.Max(0,Math.Min(1,(seconds-started)/Duration));double blend=x*x*(3-2*x);
             lastBrightness=from==null?target.Brightness:fromBrightness+(target.Brightness-fromBrightness)*blend;
-            if(from!=null&&blend<1)for(int z=0;z<4;z++)desired[z]=LightingColour.MixHue(from[z],desired[z],blend);
+            if(from!=null&&blend<1)for(int z=0;z<4;z++)desired[z]=screenSync?DisplayColourSync.Blend(from[z],desired[z],blend):LightingColour.MixHue(from[z],desired[z],blend);
             if(blend>=1)from=null;last=desired;return desired;
         }
         public byte[][] Packets(double seconds){
             var colours=Frame(seconds);var packets=new byte[4][];int[] commands={0x60,0x64,0x70,0x74};
-            for(int z=0;z<4;z++)packets[z]=Protocol.Keyboard(commands[z],LightingColour.Hex(colours[z]),(int)Math.Round(lastBrightness));return packets;
+            int brightness=(int)Math.Round(lastBrightness);bool screenSync=DisplayColourSync.Contains(target.Effect);
+            for(int z=0;z<4;z++)packets[z]=screenSync?DisplayColourSync.Packet(commands[z],colours[z],brightness):Protocol.Keyboard(commands[z],LightingColour.Hex(colours[z]),brightness);
+            return packets;
         }
     }
 }

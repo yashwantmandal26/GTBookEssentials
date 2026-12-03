@@ -48,7 +48,7 @@ Use **Fan Max** for full cooling on its own. Select **Auto fans** or **Restore a
 
 ### Keyboard
 
-In **Lighting → Keyboard zone**, choose an **Official** controller effect, customize four RGB zones, or choose an **Extra** effect. Extra includes 15 software animations and two Screen Sync modes. **Screen Sync Full** uses the average colour of the primary display across the keyboard. **Screen Sync Zones** maps four sections of that display to the four keyboard zones.
+In **Lighting → Keyboard zone**, choose an **Official** controller effect, customize four RGB zones, or choose an **Extra** effect. Extra includes 15 software animations and two Screen Sync modes. **Screen Sync Full** uses the primary display’s dominant hue across the keyboard. **Screen Sync Zones** maps the dominant hue in each of four display sections to its keyboard zone. Both use saturated colours for colourful content and white for neutral content. Dark neutral content caps brightness at 5%, and white content uses the selected brightness.
 
 Keep Essentials running for Extra effects. **Stop animation** holds the last frame. Set brightness to **0%** or press **Fn+F3** to turn the keyboard lighting off.
 

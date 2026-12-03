@@ -17,8 +17,8 @@ namespace GTBook {
         public static bool HasDirection(string name){return Contains(name)&&!DisplayColourSync.Contains(name)&&name!="Magnetic Slingshot"&&name!="Zoom Bloom"&&name!="Starlight";}
         public static bool UsesColours(string name){return Contains(name)&&!DisplayColourSync.Contains(name)&&name!="Rainbow Prism"&&name!="Blazing Fire"&&name!="Ocean Tide"&&name!="Sunset Glow"&&name!="Candy Chase";}
         public static string Description(string name){
-            if(name==DisplayColourSync.Zones)return "Each keyboard zone follows its matching section of the primary display, left to right.";
-            if(name==DisplayColourSync.Full)return "The entire keyboard follows the average colour of the primary display.";
+            if(name==DisplayColourSync.Zones)return "Each keyboard zone follows the dominant hue of its matching display section, left to right.";
+            if(name==DisplayColourSync.Full)return "The entire keyboard follows the dominant hue of the primary display.";
             string[] descriptions={"Layered colour ribbons unfurl with a luminous crest.","A full-spectrum ribbon glides through four vivid zones.","Crimson embers ripple into amber and golden flame.","A bright colour crest pulls a long, velvety trail.","Cobalt depths swell into luminous turquoise tides.","Ruby, coral, gold and magenta melt into one another.","Alternating neon colours rise and fall in soft pulses.","Pink, cyan, gold and violet flow in silky ribbons.","Two glowing ribbons meet, exchange colours and rebound.","A velvet shadow glides between two bright colour rims.","A luminous bloom expands from the centre and folds back.","Twin shooting stars sweep past with overlapping trails.","Soft, scattered colour glints shimmer over a dim glow.","A curtain of colour fills each zone, then gently recedes.","Two colours weave through a slow, fluid light current."};
             int i=Array.IndexOf(Names,name);return i<0?"":descriptions[i];
         }
@@ -191,7 +191,7 @@ namespace GTBook {
                     // Enter the reviewed static-zone mode once per connection. Live changes
                     // reuse this connection and never repeat its initial mode/watchdog setup.
                     var first=DisplayColourSync.Contains(r.Effect)?display.Sample(r):ExtraEffects.Frame(r,0);
-                    keyboard.Send(Protocol.Keyboard(0x11,LightingColour.Hex(first[0]),r.Brightness));
+                    keyboard.Send(DisplayColourSync.Contains(r.Effect)?DisplayColourSync.Packet(0x11,first[0],r.Brightness):Protocol.Keyboard(0x11,LightingColour.Hex(first[0]),r.Brightness));
                     bool awake=r.KeepAwake&&r.ArmKeyboardAwake;
                     lease.Release();
                     if(r.Brightness==0&&channel==null)return new Reply{Ok=true,Message="Keyboard off · brightness is 0%."};

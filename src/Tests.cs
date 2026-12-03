@@ -262,29 +262,77 @@ namespace GTBook {
                 MustThrow(()=>Protocol.Validate(new Request{Action="keyboard-animation",Effect="Static"}));
                 MustThrow(()=>Protocol.Validate(new Request{Action="rear",Effect="Aurora"}));
             });
-            test("Display colours reach the live HID stream in zone order or as one average",()=>{
+            test("Dominant saturated display colours reach the HID stream in zone order or as a single hue",()=>{
                 var expected=new[]{Color.Red,Color.Lime,Color.Blue,Color.White};
-                Color[] zones;
+                var pastel=new[]{Color.FromArgb(245,115,115),Color.FromArgb(115,245,115),Color.FromArgb(75,75,245),Color.White};
+                DisplayColourSync.Palette palette;
                 using(var screen=new Bitmap(32,16)){
                     for(int y=0;y<screen.Height;y++)for(int x=0;x<screen.Width;x++){
-                        screen.SetPixel(x,y,y<8?expected[x/8]:Color.Black);
+                        screen.SetPixel(x,y,y<8||x/8==2?pastel[x/8]:Color.White);
                     }
-                    zones=DisplayColourSync.ReadZones(screen);
+                    palette=DisplayColourSync.ReadPalette(screen);
                 }
                 foreach(var effect in new[]{DisplayColourSync.Zones,DisplayColourSync.Full}){
                     var request=new Request{Action="keyboard-animation",Effect=effect,Brightness=40,Direction=1};
                     Protocol.Validate(request);
                     MustThrow(()=>Protocol.Validate(new Request{Action="rear",Effect=effect}));
                     int writes=0;
+                    using(var sync=new DisplayColourSync(()=>palette))
                     KeyboardAnimation.LiveStream(request,()=>writes==2,()=>true,packets=>{
                         for(int z=0;z<4;z++){
-                            Color source=expected[z];
-                            Color colour=writes==1?Color.Black:effect==DisplayColourSync.Full?Color.FromArgb(64,64,64):Color.FromArgb((source.R+1)/2,(source.G+1)/2,(source.B+1)/2);
+                            Color colour=effect==DisplayColourSync.Full?Color.Blue:expected[z];
                             Check(packets[z][7]==colour.R&&packets[z][8]==colour.G&&packets[z][9]==colour.B&&packets[z][10]==102,"incorrect screen colour or brightness in zone "+z);
                         }
                         writes++;return true;
-                    },enabled=>{},()=>null,()=>{},()=>{},()=>writes*.067,delay=>{},
-                        target=>DisplayColourSync.ToFrame(target.Effect,writes==0?zones:new[]{Color.Black,Color.Black,Color.Black,Color.Black}));
+                    },enabled=>{},()=>null,()=>{},()=>{},()=>writes*.067,delay=>{},sync.Sample);
+                }
+            });
+            test("Neutral display colours send white with per-zone brightness and preserve manual Off",()=>{
+                using(var screen=new Bitmap(32,16))
+                using(var graphics=Graphics.FromImage(screen)){
+                    graphics.Clear(Color.Black);
+                    graphics.FillRectangle(Brushes.White,0,0,16,16);
+                    var palette=DisplayColourSync.ReadPalette(screen);
+                    foreach(var effect in new[]{DisplayColourSync.Zones,DisplayColourSync.Full}){
+                        var request=new Request{Effect=effect,Brightness=60};
+                        using(var sync=new DisplayColourSync(()=>palette)){
+                            var transition=new KeyboardTransition(request,sync.Sample);
+                            var packets=transition.Packets(0);
+                            Check(packets.All(p=>p[7]==255&&p[8]==255&&p[9]==255),"neutral screen did not produce white RGB");
+                            var expected=effect==DisplayColourSync.Zones?new[]{153,153,13,13}:new[]{153,153,153,153};
+                            Check(packets.Select(p=>(int)p[10]).SequenceEqual(expected),"wrong brightness for mixed white and black");
+                            graphics.Clear(Color.Black);palette=DisplayColourSync.ReadPalette(screen);
+                            for(int tick=1;tick<=6;tick++)packets=transition.Packets(tick*.067);
+                            Check(packets.All(p=>p[7]==255&&p[8]==255&&p[9]==255&&p[10]==13),"black screen did not settle at 5% white");
+                            graphics.Clear(Color.White);palette=DisplayColourSync.ReadPalette(screen);
+                            for(int tick=7;tick<=12;tick++)packets=transition.Packets(tick*.067);
+                            Check(packets.All(p=>p[7]==255&&p[8]==255&&p[9]==255&&p[10]==153),"white screen did not restore selected brightness");
+                            graphics.Clear(Color.Black);palette=DisplayColourSync.ReadPalette(screen);
+                            transition.Change(new Request{Effect=effect,Brightness=0},1);
+                            Check(transition.Packets(1.3).All(p=>p[10]==0),"neutral screen overrode manual Off");
+                            graphics.Clear(Color.Black);graphics.FillRectangle(Brushes.White,0,0,16,16);
+                            palette=DisplayColourSync.ReadPalette(screen);
+                        }
+                    }
+                }
+            });
+            test("Screen Sync follows changing hues quickly and fades to black without washed-out frames",()=>{
+                Func<Color,DisplayColourSync.Palette> solid=colour=>new DisplayColourSync.Palette(new[]{colour,colour,colour,colour},colour);
+                foreach(string effect in new[]{DisplayColourSync.Zones,DisplayColourSync.Full}){
+                    Color screen=Color.Red;
+                    using(var sync=new DisplayColourSync(()=>solid(screen))){
+                        var request=new Request{Effect=effect,Brightness=100};
+                        Check(sync.Sample(request).All(c=>c.ToArgb()==Color.Red.ToArgb()),"first sample is delayed");
+                        screen=Color.Blue;
+                        Color[] first=sync.Sample(request);
+                        Check(first.All(c=>c.B>c.R&&c.R>0&&c.G==0),"dramatic hue change is abrupt, slow or desaturated");
+                        for(int tick=0;tick<5;tick++)Check(sync.Sample(request).All(c=>c.G==0),"hue transition washed out");
+                        Check(sync.Sample(request).All(c=>c.ToArgb()==Color.Blue.ToArgb()),"hue failed to settle");
+                        screen=Color.Black;
+                        Check(sync.Sample(request).All(c=>c.R==0&&c.G==0&&c.B>0&&c.B<255),"fade to neutral introduced a washed-out colour");
+                        for(int tick=0;tick<5;tick++)sync.Sample(request);
+                        Check(sync.Sample(request).All(c=>c.ToArgb()==Color.Black.ToArgb()),"neutral screen did not go dark");
+                    }
                 }
             });
             test("Screen Sync requires an initial capture and preserves a valid frame during capture loss",()=>{
@@ -303,12 +351,12 @@ namespace GTBook {
                         Check(unavailable.Sample(request).All(c=>c.ToArgb()==Color.Black.ToArgb())&&attempts==3,"Off required a display capture");
                     }
                     request.Brightness=100;attempts=0;
-                    var black=new[]{Color.Black,Color.Black,Color.Black,Color.Black};
+                    var black=new DisplayColourSync.Palette(new[]{Color.Black,Color.Black,Color.Black,Color.Black},Color.Black);
                     using(var recovering=new DisplayColourSync(()=>++attempts==2?black:null)){
                         Check(recovering.EnsureSample(request)&&attempts==2,"transient first capture failure did not recover");
                         Check(recovering.Sample(request).All(c=>c.ToArgb()==Color.Black.ToArgb()),"a real black capture was rejected");
                     }
-                    var red=new[]{Color.Red,Color.Red,Color.Red,Color.Red};
+                    var red=new DisplayColourSync.Palette(new[]{Color.Red,Color.Red,Color.Red,Color.Red},Color.Red);
                     attempts=0;
                     using(var lost=new DisplayColourSync(()=>++attempts==1?red:null)){
                         lost.Sample(request);

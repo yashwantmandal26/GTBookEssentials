@@ -41,6 +41,9 @@ namespace GTBook {
         }
     }
     public sealed class ShortcutDecoder {
+        // The Infinix firmware emits F13 for Fn+F3 and F14 for Fn+Space.
+        internal const int KeyboardLightKey=0x7c,RearLightKey=0x7d;
+        internal static bool IsLightingKey(int key){return key==KeyboardLightKey||key==RearLightKey;}
         public static int NextKeyboardBrightness(int current){return current>50?50:current>20?20:current>0?0:100;}
         public const int EffectHoldMilliseconds=800;
         readonly HashSet<int> down=new HashSet<int>();long f3At;bool f3Fired,f3Cancelled;
@@ -60,6 +63,8 @@ namespace GTBook {
             if(key==0x70)return first?"brightness-down":"brightness-down-repeat";
             if(key==0x71)return first?"brightness-up":"brightness-up-repeat";
             if(key==0x72){if(first){f3At=milliseconds;f3Fired=f3Cancelled=false;}return Poll(false,milliseconds);}
+            if(first&&key==KeyboardLightKey)return "keyboard-toggle";
+            if(first&&key==RearLightKey)return "rear-toggle";
             if(first&&key>=0x7e&&key<=0x86)return "mode-"+((key-0x7e)%3);
             return null;
         }
@@ -97,7 +102,7 @@ namespace GTBook {
             if(shot.Capture)Emit("screenshot");
             if(shot.Consume)return true;
             if(!MediaKeys&&key>=0x70&&key<=0x72)return false;
-            bool suppress=pressed?MediaKeys&&!mods&&!injected&&key>=0x70&&key<=0x72:consumed.Remove(key);
+            bool suppress=pressed?!mods&&!injected&&(ShortcutDecoder.IsLightingKey(key)||(MediaKeys&&key>=0x70&&key<=0x72)):consumed.Remove(key);
             if(pressed&&suppress)consumed.Add(key);
             string action=decoder.Feed(key,pressed,mods,injected,milliseconds);
             if(key==0x72&&!injected){if(decoder.HoldingEffectKey)holdTimer.Start();else holdTimer.Stop();}

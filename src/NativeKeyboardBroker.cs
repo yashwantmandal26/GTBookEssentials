@@ -9,7 +9,7 @@ namespace GTBook {
     public sealed class NativeKeyboardBroker : IDisposable {
         readonly object gate=new object();readonly Timer idle;readonly Func<Process> launch;Process process;DateTime lastUsed;bool disposed;
         public NativeKeyboardBroker(Func<Process> launch=null){this.launch=launch;idle=new Timer(Cleanup,null,Timeout.Infinite,Timeout.Infinite);}
-        public static bool Supports(Request r){return r!=null&&(r.Action=="mode"||r.Action=="auto"||r.Action=="fan"||r.Action=="usb"||r.Action=="keyboard"&&!ExtraEffects.Contains(r.Effect));}
+        public static bool Supports(Request r){return r!=null&&(r.Action=="mode"||r.Action=="auto"||r.Action=="fan"||r.Action=="usb"||r.Action=="lighting-power"||r.Action=="keyboard"&&!ExtraEffects.Contains(r.Effect));}
         public int ProcessId {get{lock(gate)return process==null?0:process.Id;}}
         public Reply Run(Request request){lock(gate){
             if(disposed)return Reply.Fail("Device helper is closing.");

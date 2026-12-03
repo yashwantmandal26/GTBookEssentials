@@ -136,6 +136,21 @@ namespace GTBook {
                 foreach(int key in new[]{0xad,0xae,0xaf,0xb0,0xb1,0xb3})Check(keys.Feed(key,true,false,false,20)==null,"Windows media key");
                 for(int key=0x7e;key<=0x86;key++){Check(keys.Feed(key,true,false,false,30)=="mode-"+((key-0x7e)%3),"OEM performance signal");Check(keys.Feed(key,true,false,false,40)==null,"held OEM signal");keys.Feed(key,false,false,false,50);}
             });
+            test("OEM Fn light keys toggle once and leave standard Space and F3 alone",()=>{
+                using(var keys=new LaptopShortcuts(false,key=>0)){
+                    var actions=new List<string>();
+                    keys.Action+=actions.Add;
+                    keys.MediaKeys=false;
+                    foreach(int key in new[]{0x20,0x72}){
+                        Check(!keys.ProcessKey(key,0,true,0)&&!keys.ProcessKey(key,0,false,100),"ordinary key was consumed");
+                    }
+                    foreach(int key in new[]{0x7c,0x7d}){
+                        Check(!keys.ProcessKey(key,0x10,true,200),"synthetic lighting key was consumed");
+                        Check(keys.ProcessKey(key,0,true,300)&&keys.ProcessKey(key,0,true,400)&&keys.ProcessKey(key,0,false,500),"OEM lighting key was not consumed");
+                    }
+                    Check(actions.SequenceEqual(new[]{"keyboard-toggle","rear-toggle"}),"lighting key repeated or used the wrong target");
+                }
+            });
             test("Screen and keyboard brightness obey their endpoints",()=>{
                 Check(DisplayBrightness.Clamp(5,-10)==0 && DisplayBrightness.Clamp(98,10)==100,"display endpoints");
                 Check(DisplayBrightness.Clamp(48,-10)==38,"relative brightness");
@@ -272,6 +287,35 @@ namespace GTBook {
                         target=>DisplayColourSync.ToFrame(target.Effect,writes==0?zones:new[]{Color.Black,Color.Black,Color.Black,Color.Black}));
                 }
             });
+            test("Screen Sync requires an initial capture and preserves a valid frame during capture loss",()=>{
+                foreach(var effect in new[]{DisplayColourSync.Zones,DisplayColourSync.Full}){
+                    int attempts=0;
+                    var request=new Request{Effect=effect,Brightness=100};
+                    using(var unavailable=new DisplayColourSync(()=>{attempts++;return null;})){
+                        bool ready=false;int writes=0;
+                        string failure=null;
+                        try{
+                            KeyboardAnimation.LiveStream(request,()=>ready,()=>true,packets=>{writes++;return true;},
+                                power=>{},()=>null,()=>{},()=>ready=true,()=>0,interval=>{},unavailable.Sample);
+                        }catch(IOException error){failure=error.Message;}
+                        Check(failure==DisplayColourSync.CaptureUnavailable&&attempts==3&&!ready&&writes==0,"missing capture was acknowledged as a black frame");
+                        request.Brightness=0;
+                        Check(unavailable.Sample(request).All(c=>c.ToArgb()==Color.Black.ToArgb())&&attempts==3,"Off required a display capture");
+                    }
+                    request.Brightness=100;attempts=0;
+                    var black=new[]{Color.Black,Color.Black,Color.Black,Color.Black};
+                    using(var recovering=new DisplayColourSync(()=>++attempts==2?black:null)){
+                        Check(recovering.EnsureSample(request)&&attempts==2,"transient first capture failure did not recover");
+                        Check(recovering.Sample(request).All(c=>c.ToArgb()==Color.Black.ToArgb()),"a real black capture was rejected");
+                    }
+                    var red=new[]{Color.Red,Color.Red,Color.Red,Color.Red};
+                    attempts=0;
+                    using(var lost=new DisplayColourSync(()=>++attempts==1?red:null)){
+                        lost.Sample(request);
+                        Check(lost.Sample(request).All(c=>c.ToArgb()==Color.Red.ToArgb()),"capture loss erased the last valid frame");
+                    }
+                }
+            });
             test("Extra preview colours match the four-zone HID animation frames",()=>{
                 foreach(string name in ExtraEffects.Names){var r=new Request{Action="keyboard-animation",Effect=name,Brightness=100};
                     foreach(double time in new[]{0.0,.43,2.19}){var packets=ExtraEffects.Packets(r,time);Check(packets.Length==4,"four zone packets");
@@ -373,8 +417,46 @@ namespace GTBook {
             test("Keyboard update failures and absent workers cannot report success",()=>{
                 using(var ui=new KeyboardChannel())using(var worker=new KeyboardChannel(ui.Id)){
                     var request=new Request{Action="keyboard-animation",Effect="Aurora"};var pending=System.Threading.Tasks.Task.Run(()=>ui.Update(request));Check(worker.Changed.WaitOne(1000),"wake");Request next;int revision;worker.TryRead(out next,out revision);worker.Acknowledge(revision,false);Check(pending.Wait(1000)&&!pending.Result.Ok,"failed frame reported success");
+                    request.Effect=DisplayColourSync.Full;
+                    pending=System.Threading.Tasks.Task.Run(()=>ui.Update(request));
+                    Check(worker.Changed.WaitOne(1000)&&worker.TryRead(out next,out revision),"screen update did not reach the worker");
+                    worker.AcknowledgeCaptureUnavailable(revision);
+                    Check(pending.Wait(1000)&&!pending.Result.Ok&&pending.Result.Message==DisplayColourSync.CaptureUnavailable,"capture failure did not reach the app");
                     Check(!ui.Update(request,25).Ok,"absent acknowledgement reported success");
                     MustThrow(()=>ui.Update(new Request{Action="keyboard-animation",Effect="Static"},25));
+                }
+            });
+            test("An interrupted Extra effect restarts once with the same settings and a new session",()=>{
+                using(var form=new MainWindow(false))
+                using(var firstExit=new ManualResetEvent(false))
+                using(var secondExit=new ManualResetEvent(false)){
+                    var sessions=new System.Collections.Concurrent.ConcurrentQueue<string>();
+                    int starts=0;
+                    form.RunKeyboardWorker=(request,stop)=>{
+                        int attempt=Interlocked.Increment(ref starts);
+                        sessions.Enqueue(request.KeyboardSession);
+                        Check(request.Effect=="Aurora"&&request.Brightness==50&&request.Speed==7,"restart changed the lighting profile");
+                        using(var ready=EventWaitHandle.OpenExisting(KeyboardAnimation.ReadyEventName(request.KeyboardSession)))ready.Set();
+                        var trigger=attempt==1?firstExit:secondExit;
+                        int wake=WaitHandle.WaitAny(new[]{stop,trigger},4000);
+                        if(wake==0)return new Reply{Ok=true,Message="Stopped"};
+                        var ended=Reply.Fail("Worker exited without replying");
+                        ended.Data[WorkerClient.MissingWorkerReply]="1";
+                        return ended;
+                    };
+                    try{
+                        DrainUiTask(InvokeTask(form,"StartKeyboardAnimation",new Request{Action="keyboard-animation",Effect="Aurora",Brightness=50,Speed=7},true,true));
+                        var original=PrivateField(form,"keyboardTask");
+                        Check(starts==1&&original!=null,"initial animation did not start");
+                        firstExit.Set();
+                        var wait=Stopwatch.StartNew();
+                        while((starts<2||PrivateField(form,"runningKeyboardEffect")==null)&&wait.ElapsedMilliseconds<3000){Application.DoEvents();Thread.Sleep(1);}
+                        Check(starts==2&&sessions.Distinct().Count()==2&&PrivateField(form,"runningKeyboardEffect")!=null,"effect did not recover in its own session");
+                        secondExit.Set();
+                        wait.Restart();
+                        while(PrivateField(form,"keyboardTask")!=null&&wait.ElapsedMilliseconds<3000){Application.DoEvents();Thread.Sleep(1);}
+                        Check(starts==2&&PrivateField(form,"keyboardTask")==null,"worker recovery retried indefinitely");
+                    }finally{DrainUiTask(InvokeTask(form,"StopKeyboardAnimation"));}
                 }
             });
             test("USB charging uses OEM writes and bounded firmware read-back",()=>{
@@ -2082,6 +2164,42 @@ namespace GTBook {
             });
             test("Device help guide fits compact and wide windows in both themes and preserves device information",()=>{
                 using(var form=new MainWindow(true))form.VerifyAppGuideLayout();
+            });
+            test("Fn lighting shortcuts toggle the reported gates and restore the last settings",()=>{
+                bool keyboardOn=true,rearOn=true,gatesAvailable=true;
+                var writes=new List<Request>();
+                Func<Request,Reply> hardware=request=>{
+                    if(request.Action=="lighting-power"){
+                        if(!gatesAvailable)return Reply.Fail("Lighting state unavailable");
+                        return new Reply{Ok=true,Data=new Dictionary<string,string>{{"keyboard-power",keyboardOn?"On":"Off"},{"rear-power",rearOn?"On":"Off"}}};
+                    }
+                    writes.Add(request);
+                    if(request.Action=="keyboard")keyboardOn=request.Brightness>0;
+                    if(request.Action=="rear"||request.Action=="rear-off")rearOn=request.Action=="rear";
+                    return new Reply{Ok=true,Data=new Dictionary<string,string>{{"rear-power",rearOn?"On":"Off"}}};
+                };
+                Store.Save("keyboard",new Request{Action="keyboard",Effect="Four zones",Brightness=37});
+                Store.SaveRear(new Request{Action="rear",Effect="Breathing",Brightness=71,Speed=8});
+                using(var form=new MainWindow(false))
+                using(var toast=(ShortcutToast)PrivateField(form,"shortcutToast")){
+                    form.ExecuteHardware=hardware;
+                    DrainUiTask(InvokeTask(form,"HandleLaptopKey","keyboard-toggle"));
+                    Check(!keyboardOn&&rearOn&&Store.Load("keyboard").KeyboardOnBrightness==37,"keyboard Off lost its saved level or changed the rear gate");
+                }
+                using(var form=new MainWindow(false))
+                using(var toast=(ShortcutToast)PrivateField(form,"shortcutToast")){
+                    form.ExecuteHardware=hardware;
+                    DrainUiTask(InvokeTask(form,"HandleLaptopKey","keyboard-toggle"));
+                    Check(keyboardOn&&writes.Last().Brightness==37&&writes.Last().Effect=="Four zones","keyboard toggle did not restore brightness and effect");
+                    DrainUiTask(InvokeTask(form,"HandleLaptopKey","rear-toggle"));
+                    Check(!rearOn&&keyboardOn&&Store.Load("rear").RearPowerEnabled==false,"rear Off was not saved independently");
+                    DrainUiTask(InvokeTask(form,"HandleLaptopKey","rear-toggle"));
+                    Check(rearOn&&writes.Last().Brightness==71&&writes.Last().Effect=="Breathing"&&writes.Last().Speed==8,"rear toggle did not restore the saved preset");
+                    gatesAvailable=false;
+                    int before=writes.Count;
+                    DrainUiTask(InvokeTask(form,"HandleLaptopKey","rear-toggle"));
+                    Check(writes.Count==before,"failed gate read led to a guessed power change");
+                }
             });
             output.AppendLine(passed+" passed, "+failed+" failed. Hardware was not changed.");
             File.WriteAllText(report,output.ToString());

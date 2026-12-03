@@ -196,6 +196,7 @@ namespace GTBook
 
 		private int keyboardPending;
         private readonly LatestCommandPump<Request> keyboardCommands;
+        private readonly SemaphoreSlim lightingShortcuts=new SemaphoreSlim(1,1);
         private bool refreshingReadings;
         private int settingsRevision;
         private long keyboardFeedbackSequence;
@@ -215,6 +216,8 @@ namespace GTBook
 
 		private EventWaitHandle keyboardStop;
         private KeyboardChannel keyboardChannel;
+        private Request runningKeyboardEffect;
+        internal Func<Request,WaitHandle,Reply> RunKeyboardWorker=(request,stop)=>WorkerClient.Run(request,int.MaxValue,stop);
         private bool keyboardAwakeConfigured;
         private bool foregroundRequested;
         private bool fittingCards;
@@ -1593,6 +1596,10 @@ namespace GTBook
 				await Run(PerformanceModes.SwitchRequest(mode, confirmedMode, currentMode), null, false, true);
 				return;
 			}
+            if(action=="keyboard-toggle"||action=="rear-toggle"){
+                await ToggleLightingShortcut(action=="keyboard-toggle");
+                return;
+            }
 			if (action == "keyboard-brightness")
 			{
 				keyboard.Brightness = ShortcutDecoder.NextKeyboardBrightness(keyboard.Brightness);
@@ -1622,7 +1629,63 @@ namespace GTBook
 			}
 		}
 
-		private Task QueueKeyboard(Request request){request.FeedbackSequence=++keyboardFeedbackSequence;shortcutToast.Notify(FeedbackNotice.Pending(request));return keyboardCommands.Submit(request);}
+        private async Task ToggleLightingShortcut(bool keyboardLight){
+            int generation=hardwareGeneration;
+            await lightingShortcuts.WaitAsync();
+            try{
+                if(HardwareUnavailable||generation!=hardwareGeneration)return;
+                var stateRequest=new Request{Action="lighting-power"};
+                Reply power;
+                await operations.WaitAsync();
+                try{
+                    if(HardwareUnavailable||generation!=hardwareGeneration)return;
+                    power=await Task.Run(()=>ExecuteHardware(stateRequest));
+                }finally{operations.Release();}
+                if(HardwareUnavailable||generation!=hardwareGeneration)return;
+                string state;
+                if(!power.Ok||!power.Data.TryGetValue(keyboardLight?"keyboard-power":"rear-power",out state)||(state!="On"&&state!="Off")){
+                    var failure=power.Ok?Reply.Fail("Windows could not read the current lighting state."):power;
+                    status.Text=failure.Message;
+                    NotifyApplied(stateRequest,failure);
+                    return;
+                }
+                if(keyboardLight){
+                    if(keyboard.Brightness>0)keyboard.KeyboardOnBrightness=keyboard.Brightness;
+                    keyboard.Brightness=state=="On"?0:keyboard.KeyboardOnBrightness>0?keyboard.KeyboardOnBrightness:new Request().Brightness;
+                    var request=Copy(keyboard,"keyboard");
+                    request.Feedback="keyboard-brightness";
+                    keyboardPending++;
+                    try{await QueueKeyboard(request);}
+                    finally{keyboardPending--;if(keyboardPending==0&&!IsDisposed)SyncKeyboardEditor();}
+                }else if(state=="On"){
+                    await Run(new Request{Action="rear-off"},null,false,true);
+                }else{
+                    var preset=Store.Load("rear");
+                    var request=Copy(preset,RearLighting.IsMusic(preset.Effect)?"rear-music":"rear");
+                    if(request.Brightness==0)request.Brightness=new Request().Brightness;
+                    request.Feedback="rear-toggle";
+                    if(request.Action=="rear-music")await StartMusic(request);
+                    else await Run(request,"rear",false,true);
+                    if(!HardwareUnavailable&&generation==hardwareGeneration&&rearState.PowerOn==true){
+                        rearState.Edited(rear);
+                        UpdateRearIndicator();
+                    }
+                }
+            }catch(Exception error){
+                if(!HardwareUnavailable&&generation==hardwareGeneration){
+                    status.Text=error.Message;
+                    NotifyApplied(new Request(),Reply.Fail(error.Message));
+                    Store.Log("Lighting shortcut | "+error.Message);
+                }
+            }finally{lightingShortcuts.Release();}
+        }
+
+		private Task QueueKeyboard(Request request){
+            if(request.Brightness>0)keyboard.KeyboardOnBrightness=request.KeyboardOnBrightness=request.Brightness;
+            request.FeedbackSequence=++keyboardFeedbackSequence;
+            if(!DisplayColourSync.Contains(request.Effect))shortcutToast.Notify(FeedbackNotice.Pending(request));
+            return keyboardCommands.Submit(request);
+        }
         private async void QueueKeyboardInstant(){
             if(syncingKeyboardChoice||preview||IsDisposed)return;
             keyboardPending++;
@@ -2474,6 +2537,7 @@ namespace GTBook
 			request.Effect = r.Effect;
 			request.Colors = (string[])r.Colors.Clone();
 			request.Brightness = r.Brightness;
+            request.KeyboardOnBrightness=r.KeyboardOnBrightness;
 			request.Speed = r.Speed;
 			request.Mode = r.Mode;
 			request.RearPowerEnabled = r.RearPowerEnabled;
@@ -2673,7 +2737,7 @@ namespace GTBook
             };
             keysCard.Controls.Add(oemInsertBox);
 
-            Label keysGuide = Label("F1 / F2: Screen brightness −10% / +10% · F3: Keyboard brightness & effect\nHold Shift / Ctrl / Alt for normal F1–F3 · media uses Windows.", 9f);
+            Label keysGuide = Label("Fn+F3: Toggle keyboard lights · Fn+Space: Toggle rear light bar\nF1 / F2: Screen brightness −10% / +10% · F3: Keyboard brightness & effect\nHold Shift / Ctrl / Alt for normal F1–F3 · media uses Windows.", 9f);
             keysCard.Controls.Add(keysGuide);
             RegisterCardReflow(keysCard, () => {
                 ReflowCardHeader(keysCard, keysDesc);
@@ -3051,6 +3115,7 @@ namespace GTBook
 					await StopMusic();
                     if(timedOut){rearState.Failed();rearResult="Music sync did not acknowledge its first frame. Use Check status before retrying.";UpdateRearIndicator();}
 					status.Text = rearResult;
+                    if(request.Feedback=="rear-toggle")NotifyApplied(request,Reply.Fail(rearResult));
 					return;
 				}
                 rearState.Applied(request);UpdateRearIndicator();
@@ -3061,6 +3126,7 @@ namespace GTBook
 					rearOutcome.Text = rearState.PowerCaption;
 				}
 				WatchMusic(pending);
+                if(request.Feedback=="rear-toggle")NotifyApplied(request,new Reply{Ok=true});
                 if(!restoring)try{await Task.Run(()=>Store.SaveRear(request));}catch(Exception error){status.Text+=" · Preferences could not be saved: "+error.Message;Store.Log(status.Text);}
                 }
 			}
@@ -3076,138 +3142,97 @@ namespace GTBook
 			}
 		}
 
-		private async Task StartKeyboardAnimation(Request request, bool fromShortcut,bool silent=false)
-		{
+        private async Task StartKeyboardAnimation(Request request,bool fromShortcut,bool silent=false){
             if(HardwareUnavailable)return;
+            if(preview){status.Text="Preview only · no keyboard commands sent.";return;}
+            request=Copy(request,"keyboard-animation");
+            if(!fromShortcut&&!ConfirmPreview(request)){status.Text="Kept current keyboard lighting.";return;}
+
             int generation=hardwareGeneration;
-			if (preview)
-			{
-				status.Text = "Preview only · no keyboard commands sent.";
-				return;
-			}
-			request = Copy(request, "keyboard-animation");
-			if (!fromShortcut && !ConfirmPreview(request))
-			{
-				status.Text = "Kept current keyboard lighting.";
-				return;
-			}
-			await operations.WaitAsync();
-			if (HardwareUnavailable||generation!=hardwareGeneration)
-			{
-				operations.Release();
-				return;
-			}
-			busy = true;
-			try
-			{
-				string failure = null;
-				try
-				{
-					using(var owner=Process.GetCurrentProcess()){request.OwnerProcessId=owner.Id;request.OwnerStartedTicks=owner.StartTime.ToUniversalTime().Ticks;}
-                    if(keyboardTask!=null&&!keyboardTask.IsCompleted&&keyboardChannel!=null){
-                        PrepareLiveKeyboardUpdate(request);
-                        var channel=keyboardChannel;request.KeyboardSession=channel.Id;
-                        var updateTime=Stopwatch.StartNew();
-                        var updated=await Task.Run(()=>channel.Update(request));
-                        if(!updated.Ok)throw new IOException(updated.Message);
-                        await Task.Run(()=>Store.Log("Keyboard live update | "+request.Effect+" | "+request.Brightness+"% | "+updateTime.ElapsedMilliseconds+" ms"));
-                        await RecordKeyboardAnimation(request,silent);return;
+            await operations.WaitAsync();
+            try{
+                if(HardwareUnavailable||generation!=hardwareGeneration)return;
+                busy=true;
+                if(keyboardTask==null||keyboardTask.IsCompleted||keyboardChannel==null){
+                    await StartKeyboardWorker(request,silent,generation,1);
+                }else{
+                    var channel=keyboardChannel;
+                    SetKeyboardWorkerOwner(request);
+                    request.KeyboardSession=channel.Id;
+                    PrepareLiveKeyboardUpdate(request);
+                    var updateTime=Stopwatch.StartNew();
+                    var updated=await Task.Run(()=>channel.Update(request));
+                    if(HardwareUnavailable||generation!=hardwareGeneration||keyboardChannel!=channel)return;
+                    if(!updated.Ok){ReportKeyboardAnimationFailure(request,updated,silent);return;}
+                    await Task.Run(()=>Store.Log("Keyboard live update | "+request.Effect+" | "+request.Brightness+"% | "+updateTime.ElapsedMilliseconds+" ms"));
+                    if(HardwareUnavailable||generation!=hardwareGeneration||keyboardChannel!=channel)return;
+                    await RecordKeyboardAnimation(request,silent);
+                }
+            }catch(Exception error){
+                ReportKeyboardAnimationFailure(request,Reply.Fail(error.Message),silent);
+            }finally{
+                busy=false;
+                operations.Release();
+                if(closeWhenDone)Close();
+            }
+        }
+
+        private async Task StartKeyboardWorker(Request request,bool silent,int generation,int retries){
+            string failure=null;
+            try{await StartKeyboardWorkerCore(request,silent,generation,retries);}
+            catch(Exception error){failure=error.Message;}
+            if(failure==null)return;
+            await StopKeyboardAnimation();
+            ReportKeyboardAnimationFailure(request,Reply.Fail(failure),silent);
+        }
+
+        private async Task StartKeyboardWorkerCore(Request request,bool silent,int generation,int retries){
+            SetKeyboardWorkerOwner(request);
+            request.ArmKeyboardAwake=request.KeepAwake;
+            while(!HardwareUnavailable&&generation==hardwareGeneration){
+                await StopKeyboardAnimation();
+                if(HardwareUnavailable||generation!=hardwareGeneration)return;
+                keyboardChannel=new KeyboardChannel();
+                request.KeyboardSession=keyboardChannel.Id;
+                using(var ready=new EventWaitHandle(false,EventResetMode.ManualReset,KeyboardAnimation.ReadyEventName(request.KeyboardSession))){
+                    keyboardStop=new EventWaitHandle(false,EventResetMode.ManualReset,KeyboardAnimation.StopEventName(request.KeyboardSession));
+                    var stop=keyboardStop;
+                    var pending=Task.Factory.StartNew(()=>RunKeyboardWorker(request,stop),CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
+                    keyboardTask=pending;
+                    status.Text="Starting Extra · "+request.Effect+"…";
+                    var timer=Stopwatch.StartNew();
+                    while(!pending.IsCompleted&&!ready.WaitOne(0)&&timer.ElapsedMilliseconds<8000)
+                        await Task.Delay(40);
+                    if(HardwareUnavailable||generation!=hardwareGeneration||keyboardTask!=pending)return;
+                    if(!pending.IsCompleted&&ready.WaitOne(0)){
+                        Store.Log("Extra keyboard | First frame applied | "+request.Effect);
+                        await RecordKeyboardAnimation(request,silent);
+                        if(!HardwareUnavailable&&generation==hardwareGeneration&&keyboardTask==pending)
+                            WatchKeyboardAnimation(pending,generation,retries>0);
+                        return;
                     }
-					await StopKeyboardAnimation();
-                    if(HardwareUnavailable||generation!=hardwareGeneration)return;
-                    request.ArmKeyboardAwake=request.KeepAwake;
-					using (EventWaitHandle ready = new EventWaitHandle(false, EventResetMode.ManualReset, "Local\\GTBookKeyboardReady"))
-					{
-						ready.Reset();
-						keyboardStop = new EventWaitHandle(false, EventResetMode.ManualReset, "Local\\GTBookKeyboardStop");
-						keyboardStop.Reset();
-                        keyboardChannel=new KeyboardChannel();request.KeyboardSession=keyboardChannel.Id;
-						using (Process process = Process.GetCurrentProcess())
-						{
-							request.OwnerProcessId = process.Id;
-							request.OwnerStartedTicks = process.StartTime.ToUniversalTime().Ticks;
-						}
-						EventWaitHandle signal = keyboardStop;
-						keyboardTask = Task.Factory.StartNew(() => WorkerClient.Run(request, int.MaxValue, signal),CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
-						Task<Reply> pending = keyboardTask;
-						status.Text = "Starting Extra · " + request.Effect + "…";
-						Stopwatch timer = Stopwatch.StartNew();
-						while (!pending.IsCompleted && !ready.WaitOne(0) && timer.ElapsedMilliseconds < 8000)
-						{
-							await Task.Delay(40);
-						}
-                        if(HardwareUnavailable||generation!=hardwareGeneration)return;
-						if (pending.IsCompleted)
-						{
-							Reply result = await pending;
-							await StopKeyboardAnimation();
-							status.Text = result.Message;
-							if (result.Ok)
-							{
-								Store.Save("keyboard", request);
-                                Store.SaveFlag("resume-extra",false);
-							}
-                            if(!silent)NotifyApplied(request,result);
-						}
-						else if (ready.WaitOne(0))
-						{
-							keyboardResult = request.Brightness==0?"Keyboard lights off":"Streaming · " + request.Effect;
-							status.Text = keyboardResult;
-							if (kbOutcome != null && !kbOutcome.IsDisposed)
-							{
-								kbOutcome.Text = keyboardResult;
-								TriggerCardReflow(kbOutcome.Parent);
-							}
-							if (stopKeyboardButton != null && !stopKeyboardButton.IsDisposed)
-							{
-								stopKeyboardButton.Enabled = true;
-							}
-							try
-							{
-								await Task.Run(()=>{Store.Save("keyboard",request);Store.SaveFlag("resume-extra",request.Brightness>0);});
-							}
-							catch (Exception ex)
-							{
-								Label label = status;
-								label.Text = label.Text + " · preferences not saved: " + ex.Message;
-							}
-							WatchKeyboardAnimation(pending);
-                            if(!silent)NotifyApplied(request,new Reply{Ok=true});
-                            if(request.KeepAwake)keyboardAwakeConfigured=true;
-						}
-						else
-						{
-							await StopKeyboardAnimation();
-							status.Text = "Extra animation did not become ready. Retry after checking the connection.";
-                            if(!silent)NotifyApplied(request,Reply.Fail(status.Text));
-						}
-					}
-				}
-				catch (Exception ex)
-				{
-					failure = ex.Message;
-				}
-				if (failure != null)
-				{
-					await StopKeyboardAnimation();
-                    keyboardAwakeConfigured=false;
-					status.Text = "Keyboard animation: " + failure;
-                    if(!silent)NotifyApplied(request,Reply.Fail(status.Text));
-				}
-			}
-			finally
-			{
-				busy = false;
-				operations.Release();
-				if (closeWhenDone)
-				{
-					Close();
-				}
-			}
-		}
+                    var result=pending.IsCompleted?await pending:Reply.Fail("Extra animation did not become ready. Retry after checking the connection.");
+                    await StopKeyboardAnimation();
+                    if(retries>0&&result.Data.ContainsKey(WorkerClient.MissingWorkerReply)){
+                        retries--;
+                        continue;
+                    }
+                    ReportKeyboardAnimationFailure(request,result.Ok?Reply.Fail("Keyboard animation ended before applying the effect."):result,silent);
+                    return;
+                }
+            }
+        }
+
+        private static void SetKeyboardWorkerOwner(Request request){
+            using(var owner=Process.GetCurrentProcess()){
+                request.OwnerProcessId=owner.Id;
+                request.OwnerStartedTicks=owner.StartTime.ToUniversalTime().Ticks;
+            }
+        }
 
         internal static void PrepareLiveKeyboardUpdate(Request request){request.ArmKeyboardAwake=request.KeepAwake;}
         private async Task RecordKeyboardAnimation(Request request,bool silent=false){
+            runningKeyboardEffect=request;
             if(request.KeepAwake)keyboardAwakeConfigured=true;
             keyboardResult=request.Brightness==0?"Keyboard lights off":"Streaming · "+request.Effect;
             status.Text=keyboardResult;
@@ -3216,26 +3241,39 @@ namespace GTBook
             if(!silent)NotifyApplied(request,new Reply{Ok=true});
             try{await Task.Run(()=>{Store.Save("keyboard",request);Store.SaveFlag("resume-extra",request.Brightness>0);});}catch(Exception error){status.Text+=" · preferences not saved: "+error.Message;}
         }
-		private async void WatchKeyboardAnimation(Task<Reply> pending)
-		{
-			try
-			{
-				await pending;
-				if (!base.IsDisposed && keyboardTask == pending)
-				{
-					await StopKeyboardAnimation();
-					status.Text = keyboardResult;
-				}
-			}
-			catch (Exception ex)
-			{
-				if (!base.IsDisposed)
-				{
-					status.Text = ex.Message;
-				}
-			}
-		}
 
+        private void ReportKeyboardAnimationFailure(Request request,Reply result,bool silent){
+            if(HardwareUnavailable)return;
+            status.Text=result.Message;
+            if(!silent)NotifyApplied(request,result);
+        }
+
+        private async void WatchKeyboardAnimation(Task<Reply> pending,int generation,bool canRestart){
+            Reply result;
+            try{result=await pending;}
+            catch(Exception error){result=Reply.Fail(error.Message);}
+            await operations.WaitAsync();
+            try{
+                if(HardwareUnavailable||generation!=hardwareGeneration||keyboardTask!=pending)return;
+                var request=runningKeyboardEffect;
+                long sequence=keyboardFeedbackSequence;
+                busy=true;
+                await StopKeyboardAnimation();
+                if(HardwareUnavailable||generation!=hardwareGeneration)return;
+                if(canRestart&&request!=null&&sequence==keyboardFeedbackSequence&&(result.Ok||result.Data.ContainsKey(WorkerClient.MissingWorkerReply))){
+                    Store.Log("Extra keyboard | Restarting "+request.Effect+" after worker exit.");
+                    await StartKeyboardWorker(Copy(request,"keyboard-animation"),true,generation,0);
+                    return;
+                }
+                if(request!=null)ReportKeyboardAnimationFailure(request,result.Ok?Reply.Fail("Keyboard animation ended unexpectedly."):result,true);
+            }catch(Exception error){
+                if(!HardwareUnavailable)status.Text=error.Message;
+            }finally{
+                busy=false;
+                operations.Release();
+                if(closeWhenDone)Close();
+            }
+        }
 		private async Task StopKeyboardAnimation()
 		{
 			if (keyboardTask == null)
@@ -3252,6 +3290,7 @@ namespace GTBook
 			Task<Reply> pending = keyboardTask;
 			EventWaitHandle signal = keyboardStop;
             var channel=keyboardChannel;keyboardChannel=null;
+            runningKeyboardEffect=null;
 			keyboardTask = null;
 			keyboardStop = null;
             keyboardAwakeConfigured=false;

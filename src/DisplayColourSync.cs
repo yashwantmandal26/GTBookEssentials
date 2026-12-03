@@ -1,7 +1,9 @@
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace GTBook {
@@ -12,8 +14,13 @@ namespace GTBook {
         const int Halftone = 4;
         const uint CopyScreen = 0x40CC0020; // SRCCOPY | CAPTUREBLT
         static readonly Color[] Example = {Color.Coral, Color.Gold, Color.DeepSkyBlue, Color.MediumPurple};
+        internal const string CaptureUnavailable = "Screen Sync could not capture the primary display. Try again once the Windows desktop is visible.";
+        readonly Func<Color[]> captureZones;
         Bitmap sample;
         Color[] previous;
+
+        public DisplayColourSync() { captureZones = () => Capture() ? ReadZones(sample) : null; }
+        internal DisplayColourSync(Func<Color[]> captureZones) { this.captureZones = captureZones; }
 
         public static bool Contains(string effect) { return effect == Zones || effect == Full; }
         public static Color[] Preview(string effect) { return ToFrame(effect, Example); }
@@ -58,9 +65,24 @@ namespace GTBook {
             return Math.Abs(delta) <= 1 ? current : previous + (int)Math.Round(delta * .45);
         }
 
+        internal bool EnsureSample(Request request) {
+            if (!Contains(request.Effect) || request.Brightness == 0 || previous != null) return true;
+            for (int attempt = 0; attempt < 3; attempt++) {
+                if (attempt != 0) Thread.Sleep(40);
+                previous = captureZones();
+                if (previous != null) return true;
+            }
+            return false;
+        }
+
         public Color[] Sample(Request request) {
-            if (request.Brightness > 0 && Capture()) {
-                Color[] next = ReadZones(sample);
+            if (request.Brightness > 0) {
+                if (previous == null) {
+                    if (!EnsureSample(request)) throw new IOException(CaptureUnavailable);
+                    return ToFrame(request.Effect, previous);
+                }
+                Color[] next = captureZones();
+                if (next == null) return ToFrame(request.Effect, previous);
                 if (previous != null) {
                     for (int z = 0; z < ZoneCount; z++) {
                         Color a = previous[z], b = next[z];

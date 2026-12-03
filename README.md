@@ -1,62 +1,39 @@
 <div align="center">
-<img src="assets/gtbook-essentials-256.png" width="76" alt="GTBOOK Essentials icon">
+  <img src="assets/gtbook-essentials-256.png" width="76" alt="GTBOOK Essentials icon">
 
-# GTBOOK Essentials
-
-A small, offline control center for your Infinix GTBook.
-
-**Version 2.1.10** adds explicit rear-light power controls and previews edits before applying them. [Rear lighting details](docs/REAR_LIGHTING.md#shutdown-sign-in-and-resume)
-
-**[Published downloads](https://github.com/yashwantmandal26/GTBookEssentials/releases)** · [Report an issue](https://github.com/yashwantmandal26/GTBookEssentials/issues)
+  <h1>GTBOOK Essentials</h1>
+  <p>An offline Windows control center for the Infinix GTBook.</p>
+  <p><a href="https://github.com/yashwantmandal26/GTBookEssentials/releases/latest"><strong>Download the latest installer</strong></a> · <a href="https://github.com/yashwantmandal26/GTBookEssentials/issues">Report an issue</a></p>
 </div>
 
-## Install in 3 steps
+## Major features
 
-1. Download **GTBOOK-Essentials-Setup.exe** above.
-2. Double-click it and approve Windows administrator consent using your normal Windows account. Setup checks device support and guides recovery if needed.
-3. Open **GTBOOK Essentials** from Start. Future Windows sign-ins start it automatically in the tray.
-
-No Python, Node or separate .NET SDK needed. A ZIP + `Install.bat` alternative is available in Releases. Run a newer Setup.exe to update. Uninstall through **Settings → Apps**.
-
-**Requirements:** Windows 10/11 x64, .NET Framework 4.8 and working Windows ACPI/WMI support. Reviewed hardware: **INFINIX GL613, BIOS 1.00**. Other models/BIOS versions keep native writes disabled; support is not universal across GTBooks. The original Control Center app is not required. Setup checks the firmware interface and attempts safe device rediscovery when it is missing. See [fresh Windows / driver recovery](docs/DRIVER_SUPPORT.md) if controls remain unavailable.
-
-## What it does
-
-- Searchable **Device & help → App guide** explains shortcuts, buttons, power-mode tradeoffs and recovery steps, with 55 offline topics.
-- Light and dark themes with a one-click animated switch below the logo. Raised buttons, shaded edges and layered cards add depth; the chosen theme is remembered.
-- Rear-bar controls with explicit Turn on and Turn off buttons, explicit preview/status badges, two-colour native effects and acknowledged music startup. See [rear-light controls](docs/REAR_LIGHTING.md).
-- Quiet / Balanced / Performance, hold Performance for Turbo, automatic cooling / full fans, temperatures and system readings.
-- Official RGB plus **15 four-zone animations**, direction, live previews and independent rear-bar lighting. New: Zoom Bloom, Meteor Shower, Starlight, Colour Cascade and Silk Flow. See the [animation design notes](docs/LIGHTING_EFFECTS.md).
-- GPU firmware requests, USB charging, screenshots, Windows-key lock and device specifications.
-- Window **X hides to tray**; tray **Exit** quits. Routine controls apply with one click.
-
-| Key | Action |
-|---|---|
-| F1 / F2 | Screen brightness down / up |
-| F3 tap | Keyboard brightness |
-| F3 hold **0.8 s** | Next effect, once per hold; release to rearm |
-| PrtScn | Full-screen PNG → Pictures → GTBOOK Essentials Screenshots |
-
-**GPU changes require a Windows restart.** The app shows the request as pending until reboot; active MUX routing has not been independently verified. USB ON/OFF firmware read-back passed, but physical charging after shutdown still needs a port test. Official lighting uses less background energy than software animations. This is an unsigned community release; see [validation](docs/VALIDATION.md) for checks and remaining hardware tests.
+- **Performance and cooling** — Switch between Quiet, Balanced, Performance, and Turbo. See live temperatures, fan speeds, battery, memory, and storage from the Overview.
+- **Keyboard and rear lighting** — Customize four RGB keyboard zones, run Screen Sync, or set an independent effect for the rear light bar. **Fn+F3** toggles the keyboard light and **Fn+Space** toggles the rear light bar.
+- **Laptop controls** — Adjust screen brightness with F1/F2 and see the level in a compact popup. Manage GPU mode, USB charging, and Windows startup from the app.
+- **Device information** — Check battery health and hardware details, export diagnostics, and find shortcuts in the searchable offline guide.
 
 ## Screenshots
 
-Original aspect ratios are preserved. Expand a screenshot for a closer look.
+Select any screenshot to view it at full size.
 
 <table>
-<tr><td><b>Overview</b><br><img src="docs/images/overview.png" width="100%" alt="Overview with power modes and live readings"></td><td><b>Keyboard lighting</b><br><img src="docs/images/lighting.png" width="100%" alt="Keyboard effects, colours and direction"></td></tr>
-<tr><td><b>Settings</b><br><img src="docs/images/settings.png" width="100%" alt="GPU requests and settings"></td><td><b>Device & help</b><br><img src="docs/images/device.png" width="100%" alt="Device specifications"></td></tr>
+  <tr>
+    <td width="50%"><strong>Overview</strong><br><a href="docs/images/overview.png"><img src="docs/images/overview.png" width="100%" alt="Overview showing performance modes, cooling controls, and live system readings"></a></td>
+    <td width="50%"><strong>Keyboard lighting</strong><br><a href="docs/images/lighting.png"><img src="docs/images/lighting.png" width="100%" alt="Keyboard lighting page with Screen Sync Full selected and a four-zone preview"></a></td>
+  </tr>
+  <tr>
+    <td width="50%"><strong>Settings</strong><br><a href="docs/images/settings.png"><img src="docs/images/settings.png" width="100%" alt="Settings for startup, laptop shortcuts, cooling, USB charging, and updates"></a></td>
+    <td width="50%"><strong>Device &amp; help</strong><br><a href="docs/images/device.png"><img src="docs/images/device.png" width="100%" alt="Device information page with battery health, device hardware, and firmware details"></a></td>
+  </tr>
 </table>
 
-**Wide lighting workspace**
+## Install
 
-![Keyboard and rear-bar lighting side by side](docs/images/lighting-wide.png)
+Download and run **GTBOOK-Essentials-Setup.exe** from Releases. Approve the Windows administrator prompt, then open **GTBOOK Essentials** from Start. It starts in the tray at future sign-ins.
+
+Supported native controls require **Infinix GL613 with BIOS 1.00**, Windows 10/11 x64, .NET Framework 4.8, and a working ACPI/WMI interface. GPU mode changes take effect after a restart. [Driver support](docs/DRIVER_SUPPORT.md) · [Hardware validation](docs/VALIDATION.md)
 
 ## Build from source
 
-```powershell
-.\tests\run.ps1
-.\Build-Release.ps1
-```
-
-Builds the app, one-file setup and ZIPs into `out/` with SHA-256 checksums, using Windows' built-in Framework compiler. No OEM binaries or personal settings are bundled. CI runs software checks without changing hardware.
+Run `.\tests\run.ps1` to test or `.\Build-Release.ps1` to package the installer and ZIPs in `out/`.

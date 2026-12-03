@@ -21,6 +21,7 @@ namespace GTBook {
         public string Effect = "Static";
         public string[] Colors = new[] { "#7600FF", "#00D9FF", "#FF006A", "#FFBF00" };
         public int Brightness = 65;
+        public int KeyboardOnBrightness;
         public int Speed = 4;
         public int Direction;
         public bool Enabled;
@@ -50,10 +51,10 @@ namespace GTBook {
             if (r == null) throw new ArgumentException("Missing request.");
             if(r.Direction<0||r.Direction>1)throw new ArgumentException("Invalid animation direction.");
             Guid session;if(!string.IsNullOrEmpty(r.KeyboardSession)&&!Guid.TryParseExact(r.KeyboardSession,"N",out session))throw new ArgumentException("Invalid keyboard session.");
-            if (!new[] { "probe", "device-info", "refresh", "mode", "auto", "fan", "usb", "gpu", "keyboard", "keyboard-animation", "rear", "rear-off", "rear-music", "screen-brightness" }.Contains(r.Action)) throw new ArgumentException("Unknown command.");
+            if (!new[] { "probe", "device-info", "refresh", "mode", "auto", "fan", "usb", "gpu", "keyboard", "keyboard-animation", "rear", "rear-off", "rear-music", "screen-brightness", "lighting-power" }.Contains(r.Action)) throw new ArgumentException("Unknown command.");
             if(r.Step < -100 || r.Step >100 || r.Action=="screen-brightness"&&r.Step==0)throw new ArgumentException("Invalid brightness step.");
             if (r.Action == "mode" ? (r.Mode < 0 || r.Mode > 3) : (r.Mode < 0 || r.Mode > 2)) throw new ArgumentException("Unsupported power mode.");
-            if (r.Brightness < 0 || r.Brightness > 100 || r.Speed < 1 || r.Speed > 9) throw new ArgumentException("Setting outside its valid range.");
+            if (r.Brightness < 0 || r.Brightness > 100 || r.KeyboardOnBrightness < 0 || r.KeyboardOnBrightness > 100 || r.Speed < 1 || r.Speed > 9) throw new ArgumentException("Setting outside its valid range.");
             if (r.Colors == null || r.Colors.Length != 4) throw new ArgumentException("Four zone colours are required.");
             foreach (string c in r.Colors) Color(c);
             if(!new[]{"Static","Breathing","Clock","Rainbow"}.Contains(r.ZoneEffect))throw new ArgumentException("Invalid custom-zone effect.");
@@ -203,6 +204,12 @@ namespace GTBook {
         static Reply ExecuteDevice(Request r,Reply answer,NativeDevices devices){
             // One worker owns all transports. The original app does not honour our mutex,
             // so ownership is also checked immediately before each action.
+            if(r.Action=="lighting-power"){
+                uint gates=devices.Oem.Read(0x5e);
+                answer.Data["keyboard-power"]=(gates&1)==0?"On":"Off";
+                answer.Data["rear-power"]=(gates&2)==0?"On":"Off";
+                return answer;
+            }
             if (r.Action == "keyboard") {
                 if(ExtraEffects.Contains(r.Effect))throw new ArgumentException("Extra effects require the keyboard animation worker.");
                 using(var ownership=new HardwareLease(@"Global\GTBookStableKeyboard")){
@@ -331,6 +338,7 @@ namespace GTBook {
         }
     }
     public static class WorkerClient {
+        internal const string MissingWorkerReply="worker-exited-without-reply";
         static readonly Lazy<BrightnessBroker> brightness=new Lazy<BrightnessBroker>(()=>new BrightnessBroker(true));
         static readonly Lazy<NativeKeyboardBroker> keyboard=new Lazy<NativeKeyboardBroker>(()=>new NativeKeyboardBroker());
         public static Reply WarmUpBrightness(){return brightness.Value.WarmUp();}
@@ -354,7 +362,15 @@ namespace GTBook {
                     return Reply.Fail("Hardware timed out. A command may have partially applied; Refresh before retrying.");
                 }
                 string json = output.Result;
-                try { return new JavaScriptSerializer().Deserialize<Reply>(json) ?? Reply.Fail("Worker returned no result."); }
+                try {
+                    var reply=new JavaScriptSerializer().Deserialize<Reply>(json);
+                    if(reply!=null)return reply;
+                    string diagnostic=errors.Result.Trim();
+                    var failure=Reply.Fail("Hardware worker exited without replying (exit code "+process.ExitCode+")."+
+                        (diagnostic.Length==0?"":" "+diagnostic));
+                    failure.Data[MissingWorkerReply]=process.ExitCode.ToString();
+                    return failure;
+                }
                 catch { return Reply.Fail("Hardware worker failed: " + errors.Result + " " + json); }
             }
         }

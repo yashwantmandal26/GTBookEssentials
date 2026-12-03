@@ -137,6 +137,9 @@ namespace GTBook {
             public int Delay(double elapsedMilliseconds,int interval=67){next+=interval;if(next<elapsedMilliseconds-interval)next=elapsedMilliseconds;return Math.Max(0,(int)Math.Ceiling(next-elapsedMilliseconds));}
         }
         public const string StopName=@"Local\GTBookKeyboardStop",ReadyName=@"Local\GTBookKeyboardReady";
+        internal static string StopEventName(string session){return EventName(StopName,session);}
+        internal static string ReadyEventName(string session){return EventName(ReadyName,session);}
+        static string EventName(string name,string session){return string.IsNullOrEmpty(session)?name:name+"-"+session;}
         public static bool OwnerAlive(int id,long started){try{using(var process=Process.GetProcessById(id))return !process.HasExited&&process.StartTime.ToUniversalTime().Ticks==started;}catch{return false;}}
         // Shared by the real transport and deterministic stop/failure tests.
         public static int Stream(Request r,Func<bool> stopping,Func<bool> ownerAlive,Func<byte[][],bool> write,Action ready,Func<double> seconds,Action wait){
@@ -170,8 +173,8 @@ namespace GTBook {
         }
         public static Reply Run(Request r){
             if(!OwnerAlive(r.OwnerProcessId,r.OwnerStartedTicks))throw new IOException("The animation owner is no longer running.");
-            using(var stop=new EventWaitHandle(false,EventResetMode.ManualReset,StopName))
-            using(var ready=new EventWaitHandle(false,EventResetMode.ManualReset,ReadyName))
+            using(var stop=new EventWaitHandle(false,EventResetMode.ManualReset,StopEventName(r.KeyboardSession)))
+            using(var ready=new EventWaitHandle(false,EventResetMode.ManualReset,ReadyEventName(r.KeyboardSession)))
             using(var lease=new HardwareLease())
             using(var keyboardLease=new HardwareLease(@"Global\GTBookStableKeyboard"))
             using(var display=new DisplayColourSync())
@@ -179,6 +182,7 @@ namespace GTBook {
                 if(!keyboardLease.Acquire(0))throw new IOException("Another keyboard controller is active.");
                 if(!lease.Acquire(3000))throw new IOException("Another hardware command is busy. Retry after it finishes.");
                 if(stop.WaitOne(0)||!OwnerAlive(r.OwnerProcessId,r.OwnerStartedTicks))return new Reply{Ok=true,Message="Animation cancelled before starting."};
+                if(!display.EnsureSample(r))return Reply.Fail(DisplayColourSync.CaptureUnavailable);
                 KeyboardDevice keyboard=null;int revision=0;
                 try {
                     using(var oem=new OemProtocol())oem.KeyLight(r.Brightness>0);
@@ -210,6 +214,7 @@ namespace GTBook {
                         Request next;int read;
                         if(channel==null||!channel.TryRead(out next,out read))return null;
                         if(next.OwnerProcessId!=r.OwnerProcessId||next.OwnerStartedTicks!=r.OwnerStartedTicks||next.KeyboardSession!=r.KeyboardSession)throw new IOException("Keyboard update owner does not match.");
+                        if(!display.EnsureSample(next)){channel.AcknowledgeCaptureUnavailable(read);return null;}
                         if(next.KeepAwake&&next.ArmKeyboardAwake&&!awake){
                             if(!lease.Acquire(3000))throw new IOException("Keyboard configuration is busy.");
                             try{keyboard.Send(Protocol.Keyboard(0x19,"#000000",0));awake=true;}finally{lease.Release();}

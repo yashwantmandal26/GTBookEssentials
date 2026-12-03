@@ -11,6 +11,7 @@ namespace GTBook {
     // threads and restarting the HID controller when a key changes the running effect.
     public sealed class KeyboardChannel : IDisposable {
         const int Capacity=8192,PayloadOffset=32;
+        const int CaptureUnavailable=-2;
         readonly MemoryMappedFile memory;readonly MemoryMappedViewAccessor view;
         readonly EventWaitHandle changed,acknowledged;readonly object gate=new object();
         int sequence,seen;bool disposed;
@@ -36,7 +37,9 @@ namespace GTBook {
             while(watch.ElapsedMilliseconds<timeout){
                 if(!acknowledged.WaitOne(Math.Max(1,timeout-(int)watch.ElapsedMilliseconds)))break;
                 if(view.ReadInt32(8)!=current)continue;
-                return view.ReadInt32(12)==1?new Reply{Ok=true,Message="Keyboard transition applied."}:Reply.Fail("The keyboard transition could not complete. Retry after checking the device.");
+                int status=view.ReadInt32(12);
+                if(status==CaptureUnavailable)return Reply.Fail(DisplayColourSync.CaptureUnavailable);
+                return status==1?new Reply{Ok=true,Message="Keyboard transition applied."}:Reply.Fail("The keyboard transition could not complete. Retry after checking the device.");
             }
             return Reply.Fail("Keyboard update timed out. The new setting is not confirmed.");
         }}
@@ -48,7 +51,9 @@ namespace GTBook {
             if(request.Action!="keyboard-animation"||!ExtraEffects.Contains(request.Effect))throw new IOException("Invalid live keyboard update.");
             seen=revision;return true;
         }
-        public void Acknowledge(int revision,bool success){view.Write(12,success?1:-1);Thread.MemoryBarrier();view.Write(8,revision);acknowledged.Set();}
+        public void Acknowledge(int revision,bool success){Acknowledge(revision,success?1:-1);}
+        internal void AcknowledgeCaptureUnavailable(int revision){Acknowledge(revision,CaptureUnavailable);}
+        void Acknowledge(int revision,int status){view.Write(12,status);Thread.MemoryBarrier();view.Write(8,revision);acknowledged.Set();}
         public void Dispose(){lock(gate){if(disposed)return;disposed=true;if(acknowledged!=null)acknowledged.Dispose();if(changed!=null)changed.Dispose();if(view!=null)view.Dispose();if(memory!=null)memory.Dispose();}}
     }
 

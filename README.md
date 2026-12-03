@@ -6,12 +6,7 @@
   <p><a href="https://github.com/yashwantmandal26/GTBookEssentials/releases/latest"><strong>Download the latest installer</strong></a> · <a href="https://github.com/yashwantmandal26/GTBookEssentials/issues">Report an issue</a></p>
 </div>
 
-## Major features
-
-- **Performance and cooling** — Switch between Quiet, Balanced, Performance, and Turbo. See live temperatures, fan speeds, battery, memory, and storage from the Overview.
-- **Keyboard and rear lighting** — Customize four RGB keyboard zones, run Screen Sync, or set an independent effect for the rear light bar. **Fn+F3** toggles the keyboard light and **Fn+Space** toggles the rear light bar.
-- **Laptop controls** — Adjust screen brightness with F1/F2 and see the level in a compact popup. Manage GPU mode, USB charging, and Windows startup from the app.
-- **Device information** — Check battery health and hardware details, export diagnostics, and find shortcuts in the searchable offline guide.
+Manage performance, cooling, RGB lighting, and device settings from a single app. Essentials can stay in the Windows tray to keep shortcuts and software lighting available while the main window is closed.
 
 ## Screenshots
 
@@ -30,9 +25,63 @@ Select any screenshot to view it at full size.
 
 ## Install
 
-Download and run **GTBOOK-Essentials-Setup.exe** from Releases. Approve the Windows administrator prompt, then open **GTBOOK Essentials** from Start. It starts in the tray at future sign-ins.
+1. Download **GTBOOK-Essentials-Setup.exe** from [GitHub Releases](https://github.com/yashwantmandal26/GTBookEssentials/releases/latest).
+2. Run Setup and approve the Windows administrator prompt. Setup checks that the firmware interface is available.
+3. Open **GTBOOK Essentials** from Start. With **Start GTBook with Windows** enabled, it opens in the tray when you sign in.
 
-Supported native controls require **Infinix GL613 with BIOS 1.00**, Windows 10/11 x64, .NET Framework 4.8, and a working ACPI/WMI interface. GPU mode changes take effect after a restart. [Driver support](docs/DRIVER_SUPPORT.md) · [Hardware validation](docs/VALIDATION.md)
+To update, use **Settings → App updates** or run a newer installer from Releases. To uninstall, use **Windows Settings → Apps**. Routine controls and the in-app guide work offline.
+
+## Performance and cooling
+
+Use **Overview** to switch modes and monitor CPU and GPU temperatures, fan speeds, battery charge, memory, and storage.
+
+| Mode | What it does |
+| --- | --- |
+| **Quiet** | Uses the quiet firmware profile. You can also enable Windows Energy saver with this mode. |
+| **Balanced** | Uses adaptive performance and firmware-controlled cooling. |
+| **Performance** | Selects the higher-performance firmware profile. |
+| **Turbo** | Requests full fans and maximum Windows performance. Select **Turbo** or hold the on-screen **Performance** button for 1.5 seconds. |
+
+Use **Fan Max** for full cooling on its own. Select **Auto fans** or **Restore auto cooling** to return fan control to the firmware.
+
+## RGB lighting
+
+### Keyboard
+
+In **Lighting → Keyboard zone**, choose an **Official** controller effect, customize four RGB zones, or choose an **Extra** effect. Extra includes 15 software animations and two Screen Sync modes. **Screen Sync Full** uses the average colour of the primary display across the keyboard. **Screen Sync Zones** maps four sections of that display to the four keyboard zones.
+
+Keep Essentials running for Extra effects. **Stop animation** holds the last frame. Set brightness to **0%** or press **Fn+F3** to turn the keyboard lighting off.
+
+### Rear light bar
+
+In **Lighting → Rear light bar**, choose **Static**, **Breathing**, **Loop**, **Cover**, **Rhythm**, or **Beat**. Adjust the preview, then select **Turn on** or **Apply changes**. **Turn off** keeps the saved preset for the next time you enable the bar.
+
+Rhythm and Beat follow the default Windows playback output. You can choose whether music sync resumes after sign-in. If you switch audio outputs, restart music sync so it follows the new device. [Rear light bar guide](docs/REAR_LIGHTING.md)
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| **F1 / F2** | Lower or raise screen brightness by 10%. A compact popup shows the current level. |
+| **F3 tap** | Cycle keyboard brightness through 100%, 50%, 20%, and Off. |
+| **F3 hold for 0.8 seconds** | Advance to the next keyboard effect. Release before holding again. |
+| **Fn+F3** | Toggle the keyboard light. Turning it on restores the previous brightness. |
+| **Fn+Space** | Toggle the rear light bar and restore its saved preset when turning it on. |
+| **PrtScn** | Save a desktop PNG under **Pictures → GTBOOK Essentials Screenshots**. |
+
+Manage F1–F3 and screenshot interception in **Settings → Laptop shortcut keys**. Use the tray menu’s **Exit** command to quit Essentials and release its shortcuts.
+
+## Device settings and diagnostics
+
+- **GPU mode** — Save an **iGPU only**, **Hybrid**, or **dGPU only** firmware request. Restart Windows to apply it. The app marks the request pending until reboot.
+- **USB charging while off** — Choose the firmware charging setting in **Settings → Cooling, USB & tools**. If a device still receives power after shutdown, check the affected port after a full shutdown. [USB shutdown guide](docs/USB_SHUTDOWN.md)
+- **Device & help** — Review battery health, firmware, CPU, memory, graphics, and storage. Use **Save diagnostics** to export a local report, or open **App guide** to search for a control or shortcut.
+
+## Hardware support
+
+The reviewed hardware profile is **Infinix GL613 with BIOS 1.00**. Essentials requires **Windows 10 or 11 x64**, **.NET Framework 4.8**, and a working **ACPI/WMI** firmware interface for native controls. Other hardware profiles have native writes disabled.
+
+Use one hardware control app at a time. If controls are unavailable, check the model and BIOS in **Device & help** and run Setup’s device-support check. [Driver recovery](docs/DRIVER_SUPPORT.md) · [Hardware validation](docs/VALIDATION.md)
 
 ## Build from source
 

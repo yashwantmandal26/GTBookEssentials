@@ -7,21 +7,31 @@ using System.Windows.Forms;
 
 namespace GTBook {
     public sealed class ScreenshotKeys {
-        public struct Decision {public bool Capture,Consume;}
+        public struct Decision {public bool Capture,Consume,ForwardPrtScn;}
         public bool InterceptionEnabled { get; set; }
         public bool OemInsertRemapEnabled { get; set; }
         public ScreenshotKeys(bool interceptionEnabled = true, bool oemInsertRemapEnabled = false) {
             InterceptionEnabled = interceptionEnabled;
             OemInsertRemapEnabled = oemInsertRemapEnabled;
         }
-        readonly HashSet<int> held=new HashSet<int>(),modified=new HashSet<int>();long last=-1000;
+        readonly HashSet<int> held=new HashSet<int>(),modified=new HashSet<int>(),winHeld=new HashSet<int>();long last=-1000;
         public Decision Feed(int key,bool extended,bool down,bool modifiers,bool injected,long milliseconds){
+            return Feed(key,extended,down,modifiers,false,injected,milliseconds);
+        }
+        public Decision Feed(int key,bool extended,bool down,bool modifiers,bool winOnly,bool injected,long milliseconds){
             var result=new Decision();
             if(!InterceptionEnabled||injected)return result;
+            if(!down&&winHeld.Remove(key)){result.Consume=true;result.ForwardPrtScn=true;return result;}
             bool isPrtScn=(key==0x2c);
+            bool isWinInsert=(winOnly&&key==0x2d&&extended);
             bool isOemInsert=(key==0x2d&&extended&&OemInsertRemapEnabled);
-            if(!isPrtScn&&!isOemInsert)return result;
+            if(!isPrtScn&&!isWinInsert&&!isOemInsert)return result;
             if(down){
+                if(isWinInsert){
+                    result.Consume=true;
+                    if(winHeld.Add(key))result.ForwardPrtScn=true;
+                    return result;
+                }
                 if(modifiers){modified.Add(key);return result;}
                 result.Consume=true;bool first=held.Add(key);if(first&&milliseconds-last>=250){last=milliseconds;result.Capture=true;}return result;
             }

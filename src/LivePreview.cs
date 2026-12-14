@@ -71,28 +71,17 @@ namespace GTBook {
                 return LightingColour.Dim(c1,alpha);
             }
             if(r.Effect=="Breathing"){
-                double freq=1.0+(r.Speed/9.0)*2.2;
+                double freq=1.0+2.2/9.0;
                 double wave=(Math.Sin(phase*freq*Math.PI)+1.0)/2.0;
                 double pulse=0.12+0.88*Math.Pow(wave,1.8);
                 return LightingColour.Dim(c1,alpha*pulse);
             }
-            if(r.Effect=="Loop"){
-                double wave=(Math.Sin((pos*2.5-phase*1.5)*Math.PI*2.0)+1.0)/2.0;
-                int rc=(int)Math.Round(c1.R+(c2.R-c1.R)*wave);
-                int gc=(int)Math.Round(c1.G+(c2.G-c1.G)*wave);
-                int bc=(int)Math.Round(c1.B+(c2.B-c1.B)*wave);
-                Color blended=Color.FromArgb(Math.Max(0,Math.Min(255,rc)),Math.Max(0,Math.Min(255,gc)),Math.Max(0,Math.Min(255,bc)));
-                return LightingColour.Dim(blended,alpha);
-            }
-            if(r.Effect=="Cover"){
-                double sweep=(Math.Sin(phase*1.6)+1.0)/2.0;
-                double diff=(pos-sweep)*10.0;
-                double factor=1.0/(1.0+Math.Exp(-diff));
-                int rc=(int)Math.Round(c1.R+(c2.R-c1.R)*factor);
-                int gc=(int)Math.Round(c1.G+(c2.G-c1.G)*factor);
-                int bc=(int)Math.Round(c1.B+(c2.B-c1.B)*factor);
-                Color blended=Color.FromArgb(Math.Max(0,Math.Min(255,rc)),Math.Max(0,Math.Min(255,gc)),Math.Max(0,Math.Min(255,bc)));
-                return LightingColour.Dim(blended,alpha);
+            if(RearLighting.UsesSecondColour(r.Effect)){
+                double mix=r.Effect=="Loop"?(Math.Sin((pos*2.5-phase*1.5)*Math.PI*2.0)+1.0)/2.0:
+                    1.0/(1.0+Math.Exp(-(pos-(Math.Sin(phase*1.6)+1.0)/2.0)*10.0));
+                Color first=LightingColour.Dim(c1,alpha);
+                Color second=LightingColour.Dim(c2,RearLighting.SecondBrightness(r)/100.0);
+                return Theme.Blend(first,second,(float)mix);
             }
             if(r.Effect=="Rhythm"){
                 double dist=Math.Abs(pos-0.5)*2.0;
@@ -102,12 +91,7 @@ namespace GTBook {
                 level=Math.Max(0.12,Math.Min(1.0,level));
                 if(dist<=level){
                     double intensity=0.4+0.6*(1.0-(dist/level)*0.45);
-                    double blendT=Math.Min(1.0,dist/Math.Max(0.01,level));
-                    int rc=(int)Math.Round(c1.R+(c2.R-c1.R)*blendT);
-                    int gc=(int)Math.Round(c1.G+(c2.G-c1.G)*blendT);
-                    int bc=(int)Math.Round(c1.B+(c2.B-c1.B)*blendT);
-                    Color blended=Color.FromArgb(Math.Max(0,Math.Min(255,rc)),Math.Max(0,Math.Min(255,gc)),Math.Max(0,Math.Min(255,bc)));
-                    return LightingColour.Dim(blended,alpha*intensity);
+                    return LightingColour.Dim(c1,alpha*intensity);
                 }else{
                     return LightingColour.Dim(c1,alpha*0.07);
                 }
@@ -204,32 +188,32 @@ namespace GTBook {
                     }
                 }
                 string caption = Caption!=null ? Caption() : off ? "OFF · selected preview" : r.Effect+" · "+r.Brightness+"% · simulated preview";
-                string badge = Badge!=null ? Badge() : caption.StartsWith("NOT CONFIRMED") ? "UNKNOWN" : off ? "OFF" : caption.Contains("preview only") || caption.StartsWith("PREVIEW") ? "PREVIEW" : "ON";
-                float pillW = 100*s, pillH = 24*s;
-                var pillRect = new RectangleF(w - pillW - 14*s, 9*s, pillW, pillH);
-                Color pillFill = Theme.Tone(Color.FromArgb(248, 249, 252), Color.FromArgb(24, 28, 38));
-                Color pillBorder = Theme.Tone(Color.FromArgb(226, 230, 238), Color.FromArgb(48, 56, 74));
-                using(var pp = Theme.Round(pillRect, pillH / 2f)) {
-                    using(var pb = new SolidBrush(pillFill)) g.FillPath(pb, pp);
-                    using(var ppen = new Pen(pillBorder, 1f*s)) g.DrawPath(ppen, pp);
+                string badge = Badge!=null ? Badge() : off ? "OFF" : "ON";
+                if(!string.IsNullOrEmpty(badge)){
+                    float pillW = 68*s, pillH = 24*s;
+                    var pillRect = new RectangleF(w - pillW - 14*s, 9*s, pillW, pillH);
+                    Color pillFill = Theme.Tone(Color.FromArgb(248, 249, 252), Color.FromArgb(24, 28, 38));
+                    Color pillBorder = Theme.Tone(Color.FromArgb(226, 230, 238), Color.FromArgb(48, 56, 74));
+                    using(var pp = Theme.Round(pillRect, pillH / 2f)) {
+                        using(var pb = new SolidBrush(pillFill)) g.FillPath(pb, pp);
+                        using(var ppen = new Pen(pillBorder, 1f*s)) g.DrawPath(ppen, pp);
+                    }
+                    Color badgeDot = badge=="ON"?Color.FromArgb(35,169,108):Color.FromArgb(145,150,160);
+                    float dotD = 6.5f*s;
+                    float dotX = pillRect.X + 10*s;
+                    float dotY = pillRect.Y + (pillH - dotD) / 2f;
+                    using(var dotBrush = new SolidBrush(badgeDot)) g.FillEllipse(dotBrush, dotX, dotY, dotD, dotD);
+                    using(var bf = new Font("Segoe UI", 8.2f, FontStyle.Bold)) {
+                        var textRect = new Rectangle((int)(dotX + dotD + 6*s), (int)pillRect.Y, (int)(pillW - dotD - 18*s), (int)pillH);
+                        TextRenderer.DrawText(g, badge, bf, textRect, Theme.Ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                    }
                 }
-                Color badgeDot = badge == "ON" ? Color.FromArgb(35, 169, 108) :
-                                 badge == "PREVIEW" ? Theme.OrangeEnd :
-                                 badge == "MUSIC" ? Color.FromArgb(0, 195, 255) :
-                                 badge == "STARTING" ? Theme.OrangeEnd :
-                                 Color.FromArgb(145, 150, 160);
-                float dotD = 6.5f*s;
-                float dotX = pillRect.X + 10*s;
-                float dotY = pillRect.Y + (pillH - dotD) / 2f;
-                using(var dotBrush = new SolidBrush(badgeDot)) g.FillEllipse(dotBrush, dotX, dotY, dotD, dotD);
-                using(var bf = new Font("Segoe UI", 8.2f, FontStyle.Bold)) {
-                    var textRect = new Rectangle((int)(dotX + dotD + 6*s), (int)pillRect.Y, (int)(pillW - dotD - 18*s), (int)pillH);
-                    TextRenderer.DrawText(g, badge, bf, textRect, Theme.Ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-                }
-                string bottomText = badge=="PREVIEW" ? r.Effect+" · "+r.Brightness+"% brightness · selected look" :
-                                    badge=="MUSIC" ? "Music sync active · reacting to audio playback" :
-                                    off ? (badge=="OFF" ? "Rear light off" : "Device state not confirmed") :
-                                    r.Effect + " · " + r.Brightness + "% brightness · " + (RearLighting.UsesSecondColour(r.Effect) ? "2 colours" : "live effect");
+                string effect=RearLighting.Label(r.Effect);
+                string bottomText = caption.Contains("preview only") ? effect+" · "+r.Brightness+"% brightness · preview" :
+                                    badge.Length==0 ? caption :
+                                    caption.StartsWith("MUSIC") ? "Music sync active · reacting to audio playback" :
+                                    off ? "Rear light off" :
+                                    effect + " · " + r.Brightness + "% brightness · " + (RearLighting.UsesSecondColour(r.Effect) ? "2 colours" : "live effect");
                 Draw(g, bottomText, new RectangleF(14*s, h - 28*s, w - 28*s, 22*s), 9);
             } else DrawBehavior(g,r,s);
         }

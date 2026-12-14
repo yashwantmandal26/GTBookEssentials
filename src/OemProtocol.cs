@@ -10,6 +10,8 @@ namespace GTBook {
     public sealed class OemProtocol : IDisposable {
         readonly ManagementObject provider;
         readonly Func<string,byte[],uint> transport;
+        readonly object ioLock=new object();
+        readonly System.Collections.Generic.Dictionary<string,ManagementBaseObject> methodInputs=new System.Collections.Generic.Dictionary<string,ManagementBaseObject>();
         public OemProtocol(Func<string,byte[],uint> transport){this.transport=transport;}
         public OemProtocol() {
             var scope = new ManagementScope(@"\\.\root\wmi",new ConnectionOptions { EnablePrivileges=true, Timeout=TimeSpan.FromSeconds(3) });
@@ -24,7 +26,12 @@ namespace GTBook {
         }
         uint Invoke(string method,byte[] buffer) {
             if(transport!=null)return transport(method,buffer);
-            using(var input=provider.GetMethodParameters(method)) {
+            lock(ioLock){
+                ManagementBaseObject input;
+                if(!methodInputs.TryGetValue(method,out input)){
+                    input=provider.GetMethodParameters(method);
+                    methodInputs[method]=input;
+                }
                 input["IData"]=buffer;
                 using(var output=provider.InvokeMethod(method,input,new InvokeMethodOptions{Timeout=TimeSpan.FromSeconds(3)})) {
                     if(output==null || output["OData"]==null)throw new IOException(method+" returned no OData.");
@@ -63,6 +70,6 @@ namespace GTBook {
         public uint KeyLight(bool enabled){return Light(1,enabled);}
         public uint BackLight(bool enabled){return Light(2,enabled);}
         public uint getLight2(){return Read(0x5e)&2;}
-        public void Dispose(){if(provider!=null)provider.Dispose();}
+        public void Dispose(){lock(ioLock){foreach(var item in methodInputs.Values)if(item!=null)item.Dispose();methodInputs.Clear();}if(provider!=null)provider.Dispose();}
     }
 }

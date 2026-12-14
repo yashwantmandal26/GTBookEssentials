@@ -7,16 +7,17 @@ namespace GTBook {
         public string Failure {get;private set;}
         public bool IsStarting {get;private set;}
         public bool MusicActive {get{return !IsStarting&&PowerOn==true&&applied!=null&&applied.Action=="rear-music";}}
+        public bool FollowsPowerMode {get{return PowerOn==true&&applied!=null&&applied.Effect=="Default";}}
         public string PowerCaption {get{
             if(IsStarting)return "Starting music sync…";
-            if(PowerOn==null)return "Power unknown · Check status reads the light.";
-            if(PowerOn==false)return "Light is off · Turn on uses the look below.";
+            if(PowerOn==null)return Failure!=null?"Rear power could not be confirmed.":"Reading rear light power…";
+            if(PowerOn==false)return "Light is off · On uses the look below.";
             if(MusicActive)return "Light is on · Music sync is active.";
-            return HasEdits?"Light is on · Apply changes to use your preview.":"Light is on";
+            return HasEdits?"Light is on · Rear changes selected.":"Light is on";
         }}
         public bool CanApply(Request draft){return PowerOn==true&&(applied==null||!RearLighting.SameLook(applied,draft));}
         Request applied;
-        static Request Clone(Request r){return new Request{Action=r.Action,Mode=r.Mode,Effect=r.Effect,Colors=(string[])r.Colors.Clone(),Brightness=r.Brightness,Speed=r.Speed,Enabled=r.Enabled,RearPowerEnabled=r.RearPowerEnabled,KeepAwake=r.KeepAwake,ZoneEffect=r.ZoneEffect,Step=r.Step};}
+        static Request Clone(Request r){return new Request{Action=r.Action,Mode=r.Mode,Effect=r.Effect,Colors=(string[])r.Colors.Clone(),Brightness=r.Brightness,Speed=r.Speed,Enabled=r.Enabled,RearPowerEnabled=r.RearPowerEnabled,RearSecondBrightness=r.RearSecondBrightness,KeepAwake=r.KeepAwake,ZoneEffect=r.ZoneEffect,Step=r.Step};}
         public void Edited(){HasEdits=true;}
         public void Edited(Request draft){HasEdits=applied==null||!RearLighting.SameLook(applied,draft);}
         public void Applied(Request r){IsStarting=false;PreviewDraft=false;HasEdits=false;Failure=null;PowerOn=r.Action!="rear-off"&&r.Brightness>0;applied=Clone(r);}
@@ -28,15 +29,15 @@ namespace GTBook {
             if(!PreviewDraft&&PowerOn!=true&&(Failure==null||applied==null)){selected.Action="rear-off";selected.Brightness=0;}
             return selected;
         }
-        public string Badge {get{return PreviewDraft?"PREVIEW":IsStarting?"STARTING":Failure!=null||PowerOn==null?"UNKNOWN":PowerOn==false?"OFF":MusicActive?"MUSIC":"ON";}}
+        public string Badge {get{return PowerOn==true?"ON":PowerOn==false?"OFF":"";}}
         public string Caption(Request draft){
             if(IsStarting)return "STARTING · waiting for the rear controller";
             if(PreviewDraft)return (PowerOn==false?"DEVICE OFF":"SELECTED LOOK")+" · preview only · not applied";
-            if(Failure!=null)return "NOT CONFIRMED · use Check status to read device power";
+            if(Failure!=null)return "NOT CONFIRMED · rear light command failed";
             if(PowerOn==false)return HasEdits?"OFF · changes selected, not applied":"OFF · rear light disabled";
-            if(applied!=null)return (MusicActive?"MUSIC · ":"ON · ")+applied.Effect+(HasEdits?" · changes selected, not applied":" · controller acknowledged");
+            if(applied!=null)return (MusicActive?"MUSIC · ":"ON · ")+RearLighting.Label(applied.Effect)+(HasEdits?" · changes selected, not applied":" · controller acknowledged");
             if(PowerOn==true)return HasEdits?"ON · showing draft · Apply to update":"ON · selected-effect simulation";
-            return "UNKNOWN · use Check status to read device power";
+            return "Reading rear light power…";
         }
     }
 }

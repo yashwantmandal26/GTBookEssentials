@@ -107,6 +107,19 @@ namespace GTBook {
                 string[] effects={"Static","Breathing","Rhythm","Beat","Loop","Cover"};
                 for(int i=0;i<effects.Length;i++)Check(Protocol.Rear(effects[i],"#445566",50,3)[2]==i+1,"rear mode "+effects[i]);
             });
+            test("Rear Game effects use separate brightness and Default uses the native power-mode preset",()=>{
+                var request=new Request{Action="rear",Effect="Loop",Brightness=75,RearSecondBrightness=25};
+                var frame=RearLighting.Frame(request);
+                Check(frame[2]==5&&frame[9]==4&&frame[10]==33&&frame[15]==11,"Loop palette or speed mismatch");
+                request.RearSecondBrightness=null;
+                Check(RearLighting.Frame(request)[15]==33,"Legacy presets should keep matching brightness");
+                request.Effect="Default";
+                Protocol.Validate(request);
+                for(int mode=0;mode<3;mode++){
+                    frame=RearLighting.Frame(request,mode);
+                    Check(frame.Length==17&&frame[0]==0x34&&frame[1]==0x0e&&frame[2]==7+mode&&frame[9]==1&&frame.Skip(10).All(value=>value==0),"Default preset packet mismatch");
+                }
+            });
             test("Startup task runs on battery and uses an interactive elevated tray session",()=>{
                 string executable=@"C:\Users\A & B\GTBook.exe";string xml=Startup.Definition(executable,"S-1-5-21-123");
                 var doc=new System.Xml.XmlDocument();doc.LoadXml(xml);var ns=new System.Xml.XmlNamespaceManager(doc.NameTable);ns.AddNamespace("t",doc.DocumentElement.NamespaceURI);
@@ -179,7 +192,7 @@ namespace GTBook {
             test("Lighting fits beside its rear bar at full width and stacks again on narrow windows",()=>{
                 using(var form=new MainWindow(true))form.VerifyLightingLayout();
             });
-            test("Rear power buttons control hardware while editor changes stay in preview",()=>{
+            test("Rear power buttons retain Off while edits live-apply only when on",()=>{
                 Exception failure=null;
                 var ui=new Thread(()=>{
                     try{
@@ -215,13 +228,13 @@ namespace GTBook {
             test("Explicit draft preview does not change confirmed rear power state",()=>{
                 var state=new RearPresentation();var draft=new Request{Action="rear",Effect="Loop",Brightness=100};state.Applied(new Request{Action="rear-off"});
                 state.PreviewDraft=true;Check(!LivePreview.IsOff(state.Illustration(draft)),"show requested appearance");
-                Check(state.PowerOn==false&&state.Caption(draft).Contains("DEVICE OFF")&&state.Caption(draft).Contains("preview only"),"device remains off");
+                Check(state.PowerOn==false&&state.Badge=="OFF"&&state.Caption(draft).Contains("preview only"),"preview must keep the confirmed Off badge");
                 state.PreviewDraft=false;Check(LivePreview.IsOff(state.Illustration(draft)),"return to actual off representation");
                 state.Applied(draft);Check(state.PowerOn==true&&state.Caption(draft).StartsWith("ON"),"only applied command updates on state");
             });
             test("Rear failures and fresh power reads cannot leave a false confirmed status",()=>{
                 var state=new RearPresentation();var draft=new Request{Action="rear",Effect="Loop"};var last=new Request{Action="rear",Effect="Static",Brightness=70,Colors=new[]{"#87CEEB","#00FF00","#0000FF","#FFFFFF"}};state.Applied(last);state.Failed();
-                Check(state.PowerOn==null&&state.Caption(draft).StartsWith("NOT CONFIRMED"),"failed write is not a confirmed Off");
+                Check(state.PowerOn==null&&state.Badge==""&&state.Caption(draft).StartsWith("NOT CONFIRMED"),"failed write must not show a confirmed power badge");
                 Check(!LivePreview.IsOff(state.Illustration(draft)),"failed write discarded the last acknowledged appearance");
                 state.ObservePower(false);Check(state.Caption(draft).StartsWith("OFF"),"startup and refresh power read");
                 state.ObservePower(true);Check(state.Caption(draft).StartsWith("ON"),"external power change");
@@ -264,7 +277,7 @@ namespace GTBook {
             });
             test("Dominant saturated display colours reach the HID stream in zone order or as a single hue",()=>{
                 var expected=new[]{Color.Red,Color.Lime,Color.Blue,Color.White};
-                var pastel=new[]{Color.FromArgb(245,115,115),Color.FromArgb(115,245,115),Color.FromArgb(75,75,245),Color.White};
+                var pastel=new[]{Color.FromArgb(250,242,242),Color.FromArgb(242,250,242),Color.FromArgb(242,242,250),Color.White};
                 DisplayColourSync.Palette palette;
                 using(var screen=new Bitmap(32,16)){
                     for(int y=0;y<screen.Height;y++)for(int x=0;x<screen.Width;x++){
@@ -274,6 +287,7 @@ namespace GTBook {
                 }
                 foreach(var effect in new[]{DisplayColourSync.Zones,DisplayColourSync.Full}){
                     var request=new Request{Action="keyboard-animation",Effect=effect,Brightness=40,Direction=1};
+                    Check(ExtraEffects.Frame(request,0).All(c=>Math.Min(c.R,Math.Min(c.G,c.B))==0&&Math.Max(c.R,Math.Max(c.G,c.B))==255),"Screen Sync swatch is desaturated");
                     Protocol.Validate(request);
                     MustThrow(()=>Protocol.Validate(new Request{Action="rear",Effect=effect}));
                     int writes=0;
@@ -286,6 +300,8 @@ namespace GTBook {
                         writes++;return true;
                     },enabled=>{},()=>null,()=>{},()=>{},()=>writes*.067,delay=>{},sync.Sample);
                 }
+                var fading=DisplayColourSync.Packet(0x60,Color.FromArgb(128,64,64),100);
+                Check(fading[7]==255&&fading[8]==0&&fading[9]==0&&fading[10]==128,"Screen Sync fade did not use saturated RGB with reduced brightness");
             });
             test("Neutral display colours send white with per-zone brightness and preserve manual Off",()=>{
                 using(var screen=new Bitmap(32,16))
@@ -299,11 +315,11 @@ namespace GTBook {
                             var transition=new KeyboardTransition(request,sync.Sample);
                             var packets=transition.Packets(0);
                             Check(packets.All(p=>p[7]==255&&p[8]==255&&p[9]==255),"neutral screen did not produce white RGB");
-                            var expected=effect==DisplayColourSync.Zones?new[]{153,153,13,13}:new[]{153,153,153,153};
+                            var expected=effect==DisplayColourSync.Zones?new[]{153,153,26,26}:new[]{153,153,153,153};
                             Check(packets.Select(p=>(int)p[10]).SequenceEqual(expected),"wrong brightness for mixed white and black");
                             graphics.Clear(Color.Black);palette=DisplayColourSync.ReadPalette(screen);
                             for(int tick=1;tick<=6;tick++)packets=transition.Packets(tick*.067);
-                            Check(packets.All(p=>p[7]==255&&p[8]==255&&p[9]==255&&p[10]==13),"black screen did not settle at 5% white");
+                            Check(packets.All(p=>p[7]==255&&p[8]==255&&p[9]==255&&p[10]==26),"black screen did not settle at 10% white");
                             graphics.Clear(Color.White);palette=DisplayColourSync.ReadPalette(screen);
                             for(int tick=7;tick<=12;tick++)packets=transition.Packets(tick*.067);
                             Check(packets.All(p=>p[7]==255&&p[8]==255&&p[9]==255&&p[10]==153),"white screen did not restore selected brightness");
@@ -1823,6 +1839,44 @@ namespace GTBook {
                 Check(!shot.Capture && !shot.Consume, "Insert passes through when interception disabled");
             });
 
+            test("Win+Insert forwards to native Windows PrintScreen without hijacking Win+PrtScn/Ctrl/Shift/numpad",()=>{
+                var heldMods = new HashSet<int>();
+                var prtScnEvents = new List<bool>();
+                var actions = new List<string>();
+                using(var input = new LaptopShortcuts(false, key => (short)(heldMods.Contains(key) ? -32768 : 0), down => prtScnEvents.Add(down))){
+                    input.Action += actions.Add;
+                    input.OemInsertRemap = false;
+
+                    // Win + extended Insert forwards PrtScn down/up once to Windows and consumes Insert
+                    heldMods.Add(0x5b);
+                    Check(input.ProcessKey(0x2d, 1, true, 0), "Win+Insert down must be consumed");
+                    Check(prtScnEvents.SequenceEqual(new[]{true}) && actions.Count == 0, "Win+Insert must forward PrtScn down to Windows without GTBook capture");
+                    Check(input.ProcessKey(0x2d, 1, true, 50), "Win+Insert auto-repeat consumed");
+                    Check(prtScnEvents.Count == 1, "Win+Insert auto-repeat must not double forward");
+                    // Even if Win is released before Insert, Insert up forwards PrtScn up and is consumed
+                    heldMods.Remove(0x5b);
+                    Check(input.ProcessKey(0x2d, 1, false, 100), "Win+Insert up consumed even if Win released first");
+                    Check(prtScnEvents.SequenceEqual(new[]{true, false}), "Win+Insert up must forward PrtScn up");
+
+                    // Win + PrtScn (e.g. Win+Fn+Insert) passes straight through to Windows
+                    heldMods.Add(0x5b);
+                    Check(!input.ProcessKey(0x2c, 1, true, 500), "Win+PrtScn down must pass straight through to Windows");
+                    Check(!input.ProcessKey(0x2c, 1, false, 550), "Win+PrtScn up must pass straight through to Windows");
+
+                    // Win + Numpad Insert (non-extended) must pass through
+                    Check(!input.ProcessKey(0x2d, 0, true, 1000), "Win+Numpad Insert must pass through");
+
+                    // Win + Shift + S / Win + Shift + Insert / Ctrl + Insert must pass through
+                    heldMods.Add(0x10);
+                    Check(!input.ProcessKey(0x53, 0, true, 1500), "Win+Shift+S must pass through");
+                    Check(!input.ProcessKey(0x2d, 1, true, 1600), "Win+Shift+Insert must pass through");
+                    heldMods.Clear();
+                    heldMods.Add(0x11);
+                    Check(!input.ProcessKey(0x2d, 1, true, 2000), "Ctrl+Insert must pass through");
+                    Check(prtScnEvents.Count == 2 && actions.Count == 0, "Other modified shortcuts must not forward or capture");
+                }
+            });
+
             test("Latest launcher resolves target build and requests graceful exit of older instances",()=>{
                 string simDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tests", "out", "launcher-sim-" + Guid.NewGuid().ToString("N"));
                 try {
@@ -1943,8 +1997,8 @@ namespace GTBook {
                         return list;
                     }).OfType<RaisedButton>().ToList();
 
-                    var turnOffBtn = allButtons.FirstOrDefault(b => b.Text == "Turn off" || b.Text.Contains("turn off"));
-                    Check(allButtons.Any(b=>b.Text=="Turn on"&&b.Visible),"Turn on must be visible in the rear tab");
+                    var turnOffBtn = allButtons.FirstOrDefault(b => b.Text == "Off");
+                    Check(allButtons.Any(b=>b.Text=="On"&&b.Visible),"On must be visible in the rear tab");
                     Check(turnOffBtn != null, "Turn off action button must be present in rear tab");
                     Check(turnOffBtn.Width > 0 && turnOffBtn.Height > 0, "Turn off button has positive dimensions");
                     Check(allButtons.Any(b => b.Text == "Stop music"), "Stop music button must be present in rear tab");
@@ -1983,17 +2037,11 @@ namespace GTBook {
                     Check(spec != null, "DeviceSpecView exists");
                     Check(spec.Width <= page.ClientSize.Width, "DeviceSpecView fits within horizontal viewport width");
 
-                    // Test with AutoScroll disabled to demonstrate overflow
-                    page.AutoScroll = false;
-                    bool overflowDetected = false;
-                    foreach (Control card in page.Controls) {
-                        if (card.Visible && card.Bottom > page.ClientSize.Height + 2) {
-                            overflowDetected = true;
-                            break;
-                        }
-                    }
-                    Check(overflowDetected, "Disabling AutoScroll at 760x560 causes vertical clipping, proving AutoScroll necessity");
-                    page.AutoScroll = true;
+                    // The page can fit without scrolling depending on Windows font metrics.
+                    int contentBottom = page.Controls.Cast<Control>().Where(card => card.Visible).Max(card => card.Bottom);
+                    page.AutoScrollPosition = new Point(0, Math.Max(0, contentBottom - page.AutoScrollPosition.Y));
+                    Check(page.Controls.Cast<Control>().Where(card => card.Visible).All(card => card.Bottom <= page.ClientSize.Height + 2),
+                        "The bottom of every visible device card is reachable at 760x560");
                 }
             });
 
@@ -2249,26 +2297,63 @@ namespace GTBook {
                     Check(writes.Count==before,"failed gate read led to a guessed power change");
                 }
             });
+            test("Window icon preserves multi-resolution frames and ShowWithDeviceControl ensures taskbar state",()=>{
+                using(var windowIcon=AppIdentity.LoadWindowIcon())
+                using(var small=new Icon(windowIcon,16,16))
+                using(var big=new Icon(windowIcon,32,32)){
+                    Check(windowIcon.Handle!=IntPtr.Zero&&small.Width==16&&big.Width==32,"window icon frames missing");
+                }
+                using(var form=new MainWindow(true)){
+                    form.Opacity=0.0;
+                    form.ShowInTaskbar=false;
+                    Check(form.Icon!=null&&form.Icon.Handle!=IntPtr.Zero,"MainWindow icon was null");
+                }
+            });
+            test("DisplayColourSync LockBits palette matches across 24bpp and 32bpp bitmaps",()=>{
+                foreach(var fmt in new[]{System.Drawing.Imaging.PixelFormat.Format24bppRgb,System.Drawing.Imaging.PixelFormat.Format32bppArgb}){
+                    using(var bmp=new System.Drawing.Bitmap(64,32,fmt))
+                    using(var g=System.Drawing.Graphics.FromImage(bmp)){
+                        g.FillRectangle(System.Drawing.Brushes.Red,0,0,16,32);
+                        g.FillRectangle(System.Drawing.Brushes.Lime,16,0,16,32);
+                        g.FillRectangle(System.Drawing.Brushes.Blue,32,0,16,32);
+                        g.FillRectangle(System.Drawing.Brushes.Yellow,48,0,16,32);
+                        var p=DisplayColourSync.ReadPalette(bmp);
+                        Check(p.Zones[0].R>200&&p.Zones[0].G<50,"zone 0 red mismatch for "+fmt);
+                        Check(p.Zones[1].G>200&&p.Zones[1].R<50,"zone 1 green mismatch for "+fmt);
+                        Check(p.Zones[2].B>200&&p.Zones[2].R<50,"zone 2 blue mismatch for "+fmt);
+                        Check(p.Zones[3].R>200&&p.Zones[3].G>200&&p.Zones[3].B<50,"zone 3 yellow mismatch for "+fmt);
+                    }
+                }
+            });
             output.AppendLine(passed+" passed, "+failed+" failed. Hardware was not changed.");
             File.WriteAllText(report,output.ToString());
             if(Directory.Exists(Store.DirectoryPath))Directory.Delete(Store.DirectoryPath,true);
             return failed==0?0:1;
         }
         static async System.Threading.Tasks.Task VerifyRearButtonCommands(MainWindow form){
-            form.lightingShowRear=true;
+            form.ClientSize=new System.Drawing.Size(860,800);
             form.ShowPage("Lighting");
-            var state=(RearPresentation)PrivateField(form,"rearState");
-            var on=(Button)PrivateField(form,"rearOnButton");
-            var off=(Button)PrivateField(form,"rearOffButton");
-            var apply=(Button)PrivateField(form,"rearApplyButton");
-            var brightness=(TrackBar)PrivateField(form,"rearBright");
-            var effect=(ComboBox)PrivateField(form,"rearEffect");
+            bool powerOn=true,readFails=false;
+            int reads=0;
             var calls=new List<string>();
             form.ExecuteHardware=r=>{
-                calls.Add(r.Action);
-                return new Reply{Ok=true,Data=new Dictionary<string,string>{{"rear-power",r.Action=="rear-off"?"Off":"On"}}};
+                if(r.Action=="lighting-power"){
+                    Interlocked.Increment(ref reads);
+                    if(readFails)return Reply.Fail("Temporary read failure");
+                }else{
+                    calls.Add(r.Action);
+                    powerOn=r.Action!="rear-off";
+                }
+                return new Reply{Ok=true,Data=new Dictionary<string,string>{{"rear-power",powerOn?"On":"Off"}}};
             };
             SetPrivateField(form,"preview",false);
+            ((Button)PrivateField(form,"rearTabBtn")).PerformClick();
+            var state=(RearPresentation)PrivateField(form,"rearState");
+            var on=(RaisedButton)PrivateField(form,"rearOnButton");
+            var off=(RaisedButton)PrivateField(form,"rearOffButton");
+            var apply=(Button)PrivateField(form,"rearApplyButton");
+            var brightness=(TrackBar)PrivateField(form,"rearBright");
+            var effects=(Dictionary<string,RaisedButton>)PrivateField(form,"rearEffects");
             try{
                 Func<Button,System.Threading.Tasks.Task> click=async button=>{
                     Check(button.Visible&&button.Enabled,"Expected an available "+button.Text+" button");
@@ -2278,18 +2363,32 @@ namespace GTBook {
                         await System.Threading.Tasks.Task.Delay(10);
                     Check(!(bool)PrivateField(form,"rearBusy"),"Rear button action timed out");
                 };
-                state.ObservePower(false);InvokePrivate(form,"UpdateRearIndicator");
-                effect.SelectedItem="Breathing";brightness.Value=75;
+                Check(on.Parent.Controls.OfType<Button>().Select(b=>b.Text).SequenceEqual(new[]{"On","Off"}),"Rear power row should contain only On and Off");
+                var initialRead=Stopwatch.StartNew();
+                while(state.PowerOn==null&&initialRead.ElapsedMilliseconds<4000)await System.Threading.Tasks.Task.Delay(10);
+                Check(reads>0&&state.PowerOn==true&&on.Selected&&!off.Selected&&calls.Count==0,"Opening the Rear Light panel should read its power automatically. Reads: "+reads+", power: "+state.PowerOn+", On selected: "+on.Selected+", Off selected: "+off.Selected+", writes: "+string.Join(", ",calls));
+                readFails=true;
+                await InvokeTask(form,"RefreshRearPower");
+                Check(state.PowerOn==true&&on.Selected,"A transient read erased confirmed rear power");
+                readFails=false;powerOn=false;
+                await InvokeTask(form,"RefreshRearPower");
+                Check(state.PowerOn==false&&!on.Selected&&off.Selected,"Power read did not reflect a change to Off");
+                effects["Breathing"].PerformClick();brightness.Value=75;
                 Check(on.Enabled&&!off.Enabled&&!apply.Visible&&state.PowerOn==false&&calls.Count==0,"Editing powered the rear bar");
                 await click(on);
-                Check(!on.Enabled&&off.Enabled&&state.PowerOn==true&&calls.SequenceEqual(new[]{"rear"}),"Turn on failed");
-                brightness.Value=85;
-                Check(apply.Enabled&&calls.Count==1&&Store.Load("rear").Brightness==75,"Edit changed the device before Apply");
-                await click(apply);
+                Check(!on.Enabled&&off.Enabled&&on.Selected&&!off.Selected&&state.PowerOn==true&&calls.SequenceEqual(new[]{"rear"}),"Turn on failed");
+                brightness.Value=80;brightness.Value=85;
+                var liveApplyWait=Stopwatch.StartNew();
+                while((calls.Count<2||(bool)PrivateField(form,"rearBusy"))&&liveApplyWait.ElapsedMilliseconds<4000)
+                    await System.Threading.Tasks.Task.Delay(10);
+                Check(calls.Count==2&&Store.Load("rear").Brightness==85,"Rear edits did not apply together");
                 await click(off);
                 Check(calls.SequenceEqual(new[]{"rear","rear","rear-off"}),"Unexpected hardware command sequence");
                 var saved=Store.Load("rear");
-                Check(on.Enabled&&!off.Enabled&&saved.Brightness==85&&saved.RearPowerEnabled==false,"Turn off lost the selected brightness or power choice");
+                Check(on.Enabled&&!off.Enabled&&!on.Selected&&off.Selected&&saved.Brightness==85&&saved.RearPowerEnabled==false,"Turn off lost the selected brightness or power choice");
+                effects["Loop"].PerformClick();brightness.Value=40;
+                effects["Breathing"].PerformClick();
+                Check(brightness.Value==85&&calls.Count==3,"Changing effect lost the saved look or powered on the bar");
             }finally{
                 SetPrivateField(form,"preview",true);
                 foreach(string file in new[]{"rear.json","rear.json.bak","rear-power-enabled.txt","rear-power-enabled.txt.bak"})

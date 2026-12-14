@@ -29,6 +29,8 @@ namespace GTBook {
         // this is the user's last acknowledged rear power state, independent
         // of the editable colour/effect preset.
         public bool? RearPowerEnabled;
+        public int? RearSecondBrightness;
+        public Dictionary<string, RearLook> RearLooks;
         public bool KeepAwake;
         public string ZoneEffect="Static";
         public int Step;
@@ -58,10 +60,11 @@ namespace GTBook {
             if (r.Colors == null || r.Colors.Length != 4) throw new ArgumentException("Four zone colours are required.");
             foreach (string c in r.Colors) Color(c);
             if(!new[]{"Static","Breathing","Clock","Rainbow"}.Contains(r.ZoneEffect))throw new ArgumentException("Invalid custom-zone effect.");
-            if (!new[] { "Static", "Breathing", "Rainbow", "Clock", "Flow", "Wave", "Four zones", "Loop", "Cover", "Rhythm", "Beat" }.Contains(r.Effect)&&!ExtraEffects.Contains(r.Effect)) throw new ArgumentException("Unknown lighting effect.");
+            if (r.RearSecondBrightness.HasValue&&(r.RearSecondBrightness<0||r.RearSecondBrightness>100))throw new ArgumentException("Invalid second rear brightness.");
+            if (!new[] { "Static", "Breathing", "Rainbow", "Clock", "Flow", "Wave", "Four zones", "Loop", "Cover", "Rhythm", "Beat" }.Contains(r.Effect)&&!ExtraEffects.Contains(r.Effect)&&!(r.Action=="rear"&&r.Effect=="Default")) throw new ArgumentException("Unknown lighting effect.");
             if(r.Action=="keyboard-animation"&&!ExtraEffects.Contains(r.Effect))throw new ArgumentException("Choose an Extra animation.");
             if(r.Action=="keyboard"&&!new[]{"Static","Breathing","Rainbow","Clock","Flow","Wave","Four zones"}.Contains(r.Effect)&&!ExtraEffects.Contains(r.Effect))throw new ArgumentException("Invalid keyboard effect.");
-            if (r.Action == "rear" && !new[]{"Static","Breathing","Loop","Cover"}.Contains(r.Effect)) throw new ArgumentException("Choose a native rear effect.");
+            if (r.Action == "rear" && !new[]{"Static","Breathing","Loop","Cover","Default"}.Contains(r.Effect)) throw new ArgumentException("Choose a native rear effect.");
             if(r.Action=="rear-music" && r.Effect!="Rhythm" && r.Effect!="Beat")throw new ArgumentException("Choose a music effect.");
         }
         public static byte[] Keyboard(int command, string color, int brightness) {
@@ -88,9 +91,10 @@ namespace GTBook {
             byte[] rgb = Color(color), packet = new byte[17];
             packet[0] = 0x34; packet[1] = 0x0e; packet[2] = (byte)(Array.IndexOf(new[]{"Static","Breathing","Rhythm","Beat","Loop","Cover"},effect)+1);
             packet[3] = rgb[0]; packet[5] = rgb[1]; packet[7] = rgb[2];
-            packet[9] = (byte)speed; packet[10] = (byte)(brightness==0?0:Math.Max(1,brightness*44/100));
+            packet[9] = (byte)speed; packet[10] = RearLevel(brightness);
             return packet; // OEM PARAMS uses zero for the final byte, not a guessed checksum.
         }
+        internal static byte RearLevel(int brightness){return (byte)(brightness==0?0:Math.Max(1,brightness*44/100));}
     }
     public sealed class Identity {
         public string Manufacturer, Model, Bios;
@@ -116,6 +120,7 @@ namespace GTBook {
     public static class Hardware {
         static uint Telemetry(Func<uint> read){using(var lease=new HardwareLease()){if(!lease.Acquire(300))throw new IOException("Device busy; reading deferred.");try{return read();}finally{lease.Release();}}}
         static readonly object conflictLock=new object();static readonly ConflictCache pythonCache=new ConflictCache();
+        static ConflictCheckResult cachedConflict;static long cachedConflictAtMs;
         public static string Base { get { return AppDomain.CurrentDomain.BaseDirectory; } }
         public static string OemDirectory { get { return Path.GetFullPath(Path.Combine(Base, "..", "Official_ControlCenter")); } }
         public static Func<string> ConflictProbe = null;
@@ -137,7 +142,13 @@ namespace GTBook {
                 if (!string.IsNullOrEmpty(probe)) return new ConflictCheckResult { HasConflict = true, ProcessName = "Probe", Message = probe };
                 return new ConflictCheckResult { HasConflict = false, ProcessName = "", Message = "" };
             }
-            lock(conflictLock)return CheckConflictCore();
+            lock(conflictLock){
+                long now=Environment.TickCount&0x7fffffff;
+                if(cachedConflictAtMs!=0&&unchecked((uint)(now-cachedConflictAtMs))<1000)return cachedConflict;
+                cachedConflict=CheckConflictCore();
+                cachedConflictAtMs=now==0?1:now;
+                return cachedConflict;
+            }
         }
         public static string Conflict() {
             return CheckConflict().Message ?? "";
@@ -248,8 +259,9 @@ namespace GTBook {
                     } else {
                         // Open only the reviewed UART before enabling its power gate.
                         using(var rear=new RearDevice(RearDevice.FindPort())){
+                            byte[] frame=RearLighting.Frame(r,r.Effect=="Default"?(int)native.GetPerformanceMode():0);
                             RearLighting.Power(true,enabled=>native.BackLight(enabled),()=>native.getLight2()==0,Thread.Sleep);
-                            rear.Send(RearLighting.Frame(r));
+                            rear.Send(frame);
                         }
                         answer.Data["rear-power"]="On";
                         answer.Message = "Rear command sent • " + r.Effect + " (visual confirmation needed).";

@@ -167,7 +167,7 @@ namespace GTBook {
                         if(pending){applied();pending=false;}
                     }
                 }
-                wait(pending?33:transition.Target.Brightness==0?1000:67);
+                wait(pending?33:transition.Target.Brightness==0?1000:DisplayColourSync.Contains(transition.Target.Effect)?100:67);
             }
             return frames;
         }
@@ -203,7 +203,7 @@ namespace GTBook {
                             string c=Hardware.Conflict();
                             if(!string.IsNullOrEmpty(c))Volatile.Write(ref conflictFailure,c);
                         }catch{}finally{Volatile.Write(ref checkingConflict,0);}
-                    },null,2000,5000)){
+                    },null,3000,10000)){
                     int frames=LiveStream(r,()=>stop.WaitOne(0),()=>{
                         string conflict=Volatile.Read(ref conflictFailure);if(conflict.Length>0)throw new IOException(conflict);
                         return OwnerAlive(r.OwnerProcessId,r.OwnerStartedTicks);

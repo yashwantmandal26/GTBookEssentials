@@ -48,13 +48,13 @@ Use **Fan Max** for full cooling on its own. Select **Auto fans** or **Restore a
 
 ### Keyboard
 
-In **Lighting → Keyboard zone**, choose an **Official** controller effect, customize four RGB zones, or choose an **Extra** effect. Extra includes 15 software animations and two Screen Sync modes. **Screen Sync Full** uses the primary display’s dominant hue across the keyboard. **Screen Sync Zones** maps the dominant hue in each of four display sections to its keyboard zone. Both use saturated colours for colourful content and white for neutral content. Dark neutral content caps brightness at 5%, and white content uses the selected brightness.
+In **Lighting → Keyboard zone**, choose an **Official** controller effect, customize four RGB zones, or choose an **Extra** effect. Extra includes 15 software animations and two Screen Sync modes. **Screen Sync Full** uses the primary display’s dominant hue across the keyboard. **Screen Sync Zones** maps the dominant hue in each of four display sections to its keyboard zone. Both use saturated colours for colourful content and white for neutral content. Dark neutral content caps brightness at 10%, and white content uses the selected brightness.
 
 Keep Essentials running for Extra effects. **Stop animation** holds the last frame. Set brightness to **0%** or press **Fn+F3** to turn the keyboard lighting off.
 
 ### Rear light bar
 
-In **Lighting → Rear light bar**, choose **Static**, **Breathing**, **Loop**, **Cover**, **Rhythm**, or **Beat**. Adjust the preview, then select **Turn on** or **Apply changes**. **Turn off** keeps the saved preset for the next time you enable the bar.
+In **Lighting → Rear light bar**, choose **Always On**, **Breath**, **Music** (Rhythm or Beat), **Game** (Loop or Cover), or **Default**. Edits apply while the bar is on. While it is off, pick a look and select **On**. Essentials highlights the confirmed **On** or **Off** state automatically. **Fn+Space** toggles the bar and restores the last applied preset.
 
 Rhythm and Beat follow the default Windows playback output. You can choose whether music sync resumes after sign-in. If you switch audio outputs, restart music sync so it follows the new device. [Rear light bar guide](docs/REAR_LIGHTING.md)
 

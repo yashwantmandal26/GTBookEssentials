@@ -17,7 +17,7 @@ namespace GTBook {
                 Protocol.Validate(request);if(!Supports(request))throw new ArgumentException("Unsupported device command.");
                 if(process==null||process.HasExited){Stop();process=launch!=null?launch():Process.Start(new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName,"--keyboard-worker"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true});}
                 process.StandardInput.WriteLine(new JavaScriptSerializer().Serialize(request));process.StandardInput.Flush();
-                var read=process.StandardOutput.ReadLineAsync();if(!read.Wait(5000)){Stop();return Reply.Fail("Device helper timed out. Refresh device readings before retrying.");}
+                var read=process.StandardOutput.ReadLineAsync();if(!read.Wait(10000)){Stop();return Reply.Fail("Device helper timed out. Refresh device readings before retrying.");}
                 string json=read.Result;if(string.IsNullOrEmpty(json))throw new IOException("Device helper exited before replying.");
                 return new JavaScriptSerializer().Deserialize<Reply>(json)??Reply.Fail("Device helper returned no result.");
             }catch(Exception e){Stop();return Reply.Fail("Device command could not complete: "+e.Message);}

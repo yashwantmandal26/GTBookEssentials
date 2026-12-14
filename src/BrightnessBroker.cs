@@ -21,7 +21,7 @@ namespace GTBook {
             try{
                 if(process==null||process.HasExited){Stop();process=Process.Start(new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName,"--brightness-worker"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true});}
                 process.StandardInput.WriteLine(command);process.StandardInput.Flush();
-                var read=process.StandardOutput.ReadLineAsync();if(!read.Wait(5000)){Stop();return Reply.Fail("Brightness helper timed out. Read back the display brightness before retrying.");}
+                var read=process.StandardOutput.ReadLineAsync();if(!read.Wait(8000)){Stop();return Reply.Fail("Brightness helper timed out. Read back the display brightness before retrying.");}
                 string json=read.Result;if(string.IsNullOrEmpty(json))throw new IOException("Brightness helper exited before replying.");
                 return new JavaScriptSerializer().Deserialize<Reply>(json)??Reply.Fail("Brightness helper returned no result.");
             }catch(Exception e){Stop();return Reply.Fail("Brightness could not complete: "+e.Message);}

@@ -10,10 +10,10 @@ namespace GTBook {
     internal sealed class DisplayColourSync : IDisposable {
         public const string Zones = "Screen Sync Zones";
         public const string Full = "Screen Sync Full";
-        const int ZoneCount = 4, Width = 64, Height = 32, HueBins = 12, MinimumChroma = 12;
+        const int ZoneCount = 4, Width = 64, Height = 32, HueBins = 12, MinimumChroma = 3;
         const int ColourOnColour = 3;
-        const int DarkScreenLevel = 32, DarkKeyboardBrightness = 5;
-        const uint CopyScreen = 0x40CC0020; // SRCCOPY | CAPTUREBLT
+        const int DarkScreenLevel = 32, DarkKeyboardBrightness = 10;
+        const uint CopyScreen = 0x00CC0020; // SRCCOPY avoids DWM CAPTUREBLT composition stalls.
         static readonly Palette Example = new Palette(new[] {Color.OrangeRed, Color.Gold, Color.DeepSkyBlue, Color.Magenta}, Color.DeepSkyBlue);
         internal const string CaptureUnavailable = "Screen Sync could not capture the primary display. Try again once the Windows desktop is visible.";
         readonly Func<Palette> capturePalette;
@@ -39,6 +39,11 @@ namespace GTBook {
                 int dim = Math.Min(brightness, DarkKeyboardBrightness);
                 brightness = dim + (int)Math.Round((brightness - dim) * colour.R / 255.0);
                 colour = Color.White;
+            } else {
+                // Send fully saturated RGB and carry the fade in the brightness byte.
+                int peak = Math.Max(colour.R, Math.Max(colour.G, colour.B));
+                brightness = (int)Math.Round(brightness * peak / 255.0);
+                colour = LightingColour.Vivid(colour);
             }
             return Protocol.Keyboard(command, LightingColour.Hex(colour), brightness);
         }
@@ -66,11 +71,53 @@ namespace GTBook {
             var full = new HueBin[HueBins];
             var colours = new Color[ZoneCount];
             int fullLight = 0;
+            int width = bitmap.Width, height = bitmap.Height;
+            int bytesPerPixel = bitmap.PixelFormat == PixelFormat.Format24bppRgb ? 3 :
+                (bitmap.PixelFormat == PixelFormat.Format32bppArgb || bitmap.PixelFormat == PixelFormat.Format32bppPArgb || bitmap.PixelFormat == PixelFormat.Format32bppRgb) ? 4 : 0;
+            if (bytesPerPixel > 0) {
+                var rect = new Rectangle(0, 0, width, height);
+                BitmapData data = bitmap.LockBits(rect, ImageLockMode.ReadOnly, bitmap.PixelFormat);
+                try {
+                    int stride = Math.Abs(data.Stride);
+                    byte[] buffer = new byte[stride * height];
+                    if (data.Stride > 0) {
+                        Marshal.Copy(data.Scan0, buffer, 0, buffer.Length);
+                    } else {
+                        for (int y = 0; y < height; y++) {
+                            Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), buffer, y * stride, stride);
+                        }
+                    }
+                    for (int zone = 0; zone < ZoneCount; zone++) {
+                        int left = zone * width / ZoneCount, right = (zone + 1) * width / ZoneCount;
+                        var bins = new HueBin[HueBins];
+                        int zoneLight = 0;
+                        for (int y = 0; y < height; y++) {
+                            int rowOffset = y * stride;
+                            for (int x = left; x < right; x++) {
+                                int offset = rowOffset + x * bytesPerPixel;
+                                int b = buffer[offset], g = buffer[offset + 1], r = buffer[offset + 2];
+                                zoneLight += (54 * r + 183 * g + 19 * b) / 256;
+                                int low = Math.Min(r, Math.Min(g, b));
+                                int high = Math.Max(r, Math.Max(g, b));
+                                int chroma = high - low;
+                                if (chroma < MinimumChroma) continue;
+                                double hue = ColorHueDegrees(r, g, b, high, chroma);
+                                int bin = (int)(hue * HueBins / 360 + .5) % HueBins;
+                                bins[bin].Add(Color.FromArgb(r, g, b), low, chroma);
+                                full[bin].Add(Color.FromArgb(r, g, b), low, chroma);
+                            }
+                        }
+                        colours[zone] = Dominant(bins, (right - left) * height, zoneLight);
+                        fullLight += zoneLight;
+                    }
+                    return new Palette(colours, Dominant(full, width * height, fullLight));
+                } finally { bitmap.UnlockBits(data); }
+            }
             for (int zone = 0; zone < ZoneCount; zone++) {
-                int left = zone * bitmap.Width / ZoneCount, right = (zone + 1) * bitmap.Width / ZoneCount;
+                int left = zone * width / ZoneCount, right = (zone + 1) * width / ZoneCount;
                 var bins = new HueBin[HueBins];
                 int zoneLight = 0;
-                for (int y = 0; y < bitmap.Height; y++) {
+                for (int y = 0; y < height; y++) {
                     for (int x = left; x < right; x++) {
                         Color colour = bitmap.GetPixel(x, y);
                         zoneLight += (54 * colour.R + 183 * colour.G + 19 * colour.B) / 256;
@@ -82,10 +129,21 @@ namespace GTBook {
                         full[bin].Add(colour, low, chroma);
                     }
                 }
-                colours[zone] = Dominant(bins, (right - left) * bitmap.Height, zoneLight);
+                colours[zone] = Dominant(bins, (right - left) * height, zoneLight);
                 fullLight += zoneLight;
             }
-            return new Palette(colours, Dominant(full, bitmap.Width * bitmap.Height, fullLight));
+            return new Palette(colours, Dominant(full, width * height, fullLight));
+        }
+
+        static double ColorHueDegrees(int r, int g, int b, int high, int chroma) {
+            if (chroma == 0) return 0;
+            double hue;
+            if (high == r) hue = ((g - b) / (double)chroma) % 6.0;
+            else if (high == g) hue = ((b - r) / (double)chroma) + 2.0;
+            else hue = ((r - g) / (double)chroma) + 4.0;
+            hue *= 60.0;
+            if (hue < 0) hue += 360.0;
+            return hue;
         }
 
         static Color Dominant(HueBin[] bins, int pixels, int light) {
@@ -97,7 +155,7 @@ namespace GTBook {
             }
             HueBin left = bins[(strongest + HueBins - 1) % HueBins], middle = bins[strongest], right = bins[(strongest + 1) % HueBins];
             int weight = left.Weight + middle.Weight + right.Weight;
-            // Ignore isolated pixels and nearly neutral display noise.
+            // Require enough matching pixels to pick up a pale tint without following isolated noise.
             if (weight < Math.Max(1, 2 * pixels)) return light < DarkScreenLevel * pixels ? Color.Black : Color.White;
             Color hue = Color.FromArgb(255 * (left.Red + middle.Red + right.Red) / weight,
                 255 * (left.Green + middle.Green + right.Green) / weight,

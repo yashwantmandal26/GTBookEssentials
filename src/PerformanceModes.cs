@@ -132,9 +132,9 @@ namespace GTBook {
         public void Confirm(int mode){state.Confirm(mode);}
         public bool IsCurrent(int mode){return !disposed&&state.Current==mode;}
         void Watch(){
-            OemProtocol oem=null;int failures=0,interval=60,conflictCounter=40;bool inConflict=false;
+            OemProtocol oem=null;int failures=0,interval=300,conflictCounter=30;bool inConflict=false;
             try{using(var lease=new HardwareLease())while(!stop.WaitOne(interval)){
-                bool checkNow=inConflict||(++conflictCounter>=40);
+                bool checkNow=inConflict||(++conflictCounter>=30);
                 if(checkNow){
                     conflictCounter=0;
                     bool conflictDetected=true;
@@ -152,7 +152,7 @@ namespace GTBook {
                         continue;
                     }else{
                         inConflict=false;
-                        interval=60;
+                        interval=300;
                     }
                 }
                 if(inConflict){interval=250;continue;}
@@ -162,8 +162,8 @@ namespace GTBook {
                     if(disposed)break;if(oem==null)oem=oemFactory!=null?oemFactory():new OemProtocol();
                     observed=(int)oem.GetPerformanceMode();notify=state.Observe(observed);
                     if(!notify&&observed>=0&&observed<3&&observed!=state.Current&&!stop.WaitOne(25))notify=state.Observe((int)oem.GetPerformanceMode());
-                    failures=0;interval=60;
-                }catch{failures=Math.Min(5,failures+1);interval=Math.Min(30000,60*(1<<failures));if(oem!=null){oem.Dispose();oem=null;}}
+                    failures=0;interval=300;
+                }catch{failures=Math.Min(5,failures+1);interval=Math.Min(30000,300*(1<<failures));if(oem!=null){oem.Dispose();oem=null;}}
                 finally{lease.Release();}
                 if(notify&&!disposed)changed(state.Current);
             }}catch(Exception e){Store.Log("Performance key monitor: "+e.Message);}finally{disposed=true;if(oem!=null)oem.Dispose();stop.Dispose();}

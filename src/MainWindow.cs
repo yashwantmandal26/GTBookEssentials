@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -108,6 +109,8 @@ namespace GTBook
         private Label gpuState;
         private Button gpuApply;
         private bool gpuTouched,syncingGpu;
+        private int detectedPnpGpuMode;
+        private bool detectingPnpGpuMode;
         private bool takingControl,readingsFailed;
         private DateTime readingsUpdatedUtc=DateTime.MinValue;
 
@@ -122,7 +125,9 @@ namespace GTBook
 
 		private ComboBox kbExtraEffect;
 
-		private ComboBox rearEffect;
+        private readonly Dictionary<string,RaisedButton> rearEffects = new Dictionary<string,RaisedButton>();
+        private readonly System.Windows.Forms.Timer rearEditTimer = new System.Windows.Forms.Timer{Interval=300};
+        private bool syncingRearEditor;
 
 		private Action keyboardChoiceChanged;
 
@@ -134,7 +139,7 @@ namespace GTBook
 
 		private TrackBar rearBright;
 
-		private TrackBar rearSpeed;
+        private TrackBar rearSecondBright;
 
 		private Button[] zoneButtons;
 
@@ -166,9 +171,53 @@ namespace GTBook
 
 		private readonly NotifyIcon tray = new NotifyIcon();
         private Icon trayIcon;
+        private Icon smallWindowIcon;
+        private Icon bigWindowIcon;
         private ContextMenuStrip trayMenu;
         private PictureBox brandLogo;
         private Bitmap brandBitmap;
+        private static readonly int taskbarCreatedMessage = RegisterWindowMessage("TaskbarCreated");
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int RegisterWindowMessage(string name);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int nIndex);
+
+        private void ApplyWindowIcons()
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                if (smallWindowIcon == null) smallWindowIcon = AppIdentity.LoadIcon(Math.Max(16, GetSystemMetrics(49)));
+                if (bigWindowIcon == null) bigWindowIcon = AppIdentity.LoadIcon(Math.Max(32, GetSystemMetrics(11)));
+                SendMessage(Handle, 0x0080, IntPtr.Zero, smallWindowIcon.Handle);
+                SendMessage(Handle, 0x0080, new IntPtr(1), bigWindowIcon.Handle);
+            }
+            catch { }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (!preview && taskbarCreatedMessage != 0 && m.Msg == taskbarCreatedMessage)
+            {
+                try
+                {
+                    if (trayIcon != null)
+                    {
+                        tray.Visible = false;
+                        tray.Icon = trayIcon;
+                        tray.Visible = true;
+                    }
+                    ApplyWindowIcons();
+                }
+                catch { }
+            }
+        }
 
 		private readonly Label extra = new Label();
 
@@ -305,6 +354,12 @@ namespace GTBook
 			this.preview = preview;
             keyboard = preview ? new Request() : Store.Load("keyboard");
             rear = preview ? new Request() : Store.Load("rear");
+            rearEditTimer.Tick+=async (s,e)=>{
+                if(busy||rearBusy)return;
+                rearEditTimer.Stop();
+                if(rearState.CanApply(rear))await RearAction(ApplyRear);
+            };
+            Disposed+=(s,e)=>rearEditTimer.Dispose();
             using (var g = Graphics.FromHwnd(IntPtr.Zero)) {
                 initialDpiScale = g.DpiX > 0 ? g.DpiX / 96f : 1f;
             }
@@ -314,7 +369,7 @@ namespace GTBook
             if(!preview)Theme.SetDepth(Store.Flag("dark-theme")?1:0);
             themeMotion=new ThemeMotion(()=>Application.OpenForms.Cast<Form>().Cast<Control>().Concat(new Control[]{this}).Concat(cachedPages.Values.SelectMany(controls=>controls)).ToArray());
             Disposed+=(s,e)=>themeMotion.Dispose();
-            HandleCreated+=(s,e)=>Theme.ApplyChrome(this);
+            HandleCreated+=(s,e)=>{Theme.ApplyChrome(this);ApplyWindowIcons();};
             keyboardCommands=new LatestCommandPump<Request>(r=>Run(r,"keyboard",false,!string.IsNullOrEmpty(r.Feedback)));
             if(!preview){try{string preference=Path.Combine(Store.DirectoryPath,"mode-sounds.txt");bool enabled;if(File.Exists(preference)&&bool.TryParse(File.ReadAllText(preference),out enabled))modeSounds=enabled;}catch{}}
             autoEnergySaver=preview||Store.Flag("auto-energy-saver",true);
@@ -323,7 +378,7 @@ namespace GTBook
 			// rewrite pastel colours on every launch, making the rear bar appear to
 			// forget choices such as sky blue.
 			Text = AppIdentity.Name + (preview ? " (layout preview)" : "");
-            Icon=AppIdentity.LoadIcon(64);
+            Icon=AppIdentity.LoadWindowIcon();
 			base.Name = "GTBookStable";
             Rectangle workArea = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1920, 1080);
             int targetW = S(1080), targetH = S(800), minW = S(760), minH = S(560);
@@ -509,6 +564,8 @@ namespace GTBook
 				tray.Dispose();
                 if(trayMenu!=null){trayMenu.Dispose();trayMenu=null;}
                 if(trayIcon!=null){trayIcon.Dispose();trayIcon=null;}
+                if(smallWindowIcon!=null){smallWindowIcon.Dispose();smallWindowIcon=null;}
+                if(bigWindowIcon!=null){bigWindowIcon.Dispose();bigWindowIcon=null;}
                 if(brandLogo!=null&&!brandLogo.IsDisposed)brandLogo.Image=null;
                 if(brandBitmap!=null){brandBitmap.Dispose();brandBitmap=null;}
                 Icon.Dispose();
@@ -522,6 +579,8 @@ namespace GTBook
 						mainWindow.Hide();
 						mainWindow.Opacity = 1.0;
 						mainWindow.ShowInTaskbar = true;
+						if (mainWindow.trayIcon != null) { mainWindow.tray.Visible = false; mainWindow.tray.Visible = true; }
+						mainWindow.ApplyWindowIcons();
 						Store.Log("Started with Windows · tray mode");
 					}
 					else
@@ -529,6 +588,7 @@ namespace GTBook
 						mainWindow.Opacity = 1.0;
 						mainWindow.ShowInTaskbar = true;
 						mainWindow.WindowState = FormWindowState.Normal;
+						mainWindow.ApplyWindowIcons();
 						mainWindow.Activate();
 					}
 				}
@@ -593,17 +653,16 @@ namespace GTBook
 			clock.Tick += async delegate
 			{
 				mainWindow.UpdateBattery();
-				if (!preview && ReadingRefresh.ShouldPoll(mainWindow.Visible,mainWindow.WindowState==FormWindowState.Minimized,mainWindow.selectedPage=="Overview",mainWindow.busy||mainWindow.takingControl))
+				if (!mainWindow.preview && ReadingRefresh.ShouldPoll(mainWindow.Visible,mainWindow.WindowState==FormWindowState.Minimized,mainWindow.selectedPage=="Overview"||mainWindow.RearCardVisible,mainWindow.busy||mainWindow.takingControl))
 				{
-					await mainWindow.Run(new Request
-					{
-						Action = "refresh"
-					}, null, true);
+                    if(mainWindow.RearCardVisible)await mainWindow.RefreshRearPower();
+                    else await mainWindow.Run(new Request{Action="refresh"},null,true);
 				}
 			};
 			clock.Start();
 			base.VisibleChanged += delegate
 			{
+				if (base.Visible) ApplyWindowIcons();
 				SetPreviewAnimation(page, base.Visible && base.WindowState != FormWindowState.Minimized);
                 UpdateUiPolling();
                 TriggerImmediateRefreshIfVisible();
@@ -621,9 +680,12 @@ namespace GTBook
 			Theme.Apply(new Control[]{this},initialPalette);
 		}
 
+        private bool RearCardVisible {get{return selectedPage=="Lighting"&&rearCardRef!=null&&rearCardRef.Visible;}}
+
         private void TriggerImmediateRefreshIfVisible(){
-            if(preview||IsDisposed||!IsHandleCreated||!Visible||WindowState==FormWindowState.Minimized||selectedPage!="Overview"||busy||takingControl||refreshingReadings)return;
-            if((DateTime.UtcNow-readingsUpdatedUtc).TotalMilliseconds>1500){
+            if(preview||IsDisposed||!IsHandleCreated||!Visible||WindowState==FormWindowState.Minimized||busy||takingControl)return;
+            if(RearCardVisible)BeginInvoke((Action)async delegate{await RefreshRearPower();});
+            else if(selectedPage=="Overview"&&!refreshingReadings&&(DateTime.UtcNow-readingsUpdatedUtc).TotalMilliseconds>1500){
                 BeginInvoke((Action)async delegate{if(!IsDisposed&&!busy)await Run(new Request{Action="refresh"},null,true);});
             }
         }
@@ -635,7 +697,7 @@ namespace GTBook
             }
             if(preview)return;
             clock.Interval=interval;
-            if(!HardwareUnavailable&&Visible&&WindowState!=FormWindowState.Minimized&&selectedPage=="Overview")clock.Start();else clock.Stop();
+            if(!HardwareUnavailable&&Visible&&WindowState!=FormWindowState.Minimized&&(selectedPage=="Overview"||RearCardVisible))clock.Start();else clock.Stop();
         }
         private async Task CloseOfficialOnOpen(){
             if(preview||takingControl||IsDisposed)return;takingControl=true;
@@ -646,7 +708,9 @@ namespace GTBook
         public async void ShowWithDeviceControl(){
             if(IsDisposed)return;
             foregroundRequested=true;
-            Show();WindowState=FormWindowState.Normal;Activate();if(takingControl)return;
+            Opacity=1.0;
+            if(!ShowInTaskbar)ShowInTaskbar=true;
+            Show();WindowState=FormWindowState.Normal;ApplyWindowIcons();Activate();if(takingControl)return;
             await CloseOfficialOnOpen();if(!IsDisposed&&!busy)await Run(new Request{Action="refresh"},null,true);
         }
         private void InvalidateHardwareSession(){
@@ -751,8 +815,22 @@ namespace GTBook
             int raw=0;
             bool known=snapshot.ContainsKey("gpu-raw")&&int.TryParse(snapshot["gpu-raw"],out raw)&&raw>=1&&raw<=3;
             if(!known){
-                int pnp=GpuModes.DetectPnpMode();
-                if(pnp>=1&&pnp<=3){raw=pnp;known=true;snapshot["gpu-raw"]=raw.ToString();if(!snapshot.ContainsKey("gpu-mode"))snapshot["gpu-mode"]=GpuModes.Name((uint)raw);}
+                if(detectedPnpGpuMode>=1&&detectedPnpGpuMode<=3){
+                    raw=detectedPnpGpuMode;known=true;
+                    snapshot["gpu-raw"]=raw.ToString();
+                    if(!snapshot.ContainsKey("gpu-mode"))snapshot["gpu-mode"]=GpuModes.Name((uint)raw);
+                }else if(!preview&&!detectingPnpGpuMode&&!HardwareUnavailable){
+                    detectingPnpGpuMode=true;
+                    Task.Run(()=>{
+                        int pnp=GpuModes.DetectPnpMode();
+                        try{
+                            if(!IsDisposed&&IsHandleCreated)BeginInvoke((Action)(()=>{
+                                detectingPnpGpuMode=false;
+                                if(pnp>=1&&pnp<=3){detectedPnpGpuMode=pnp;UpdateGpuUi();}
+                            }));
+                        }catch(InvalidOperationException){detectingPnpGpuMode=false;}
+                    });
+                }
             }
             if(known&&!gpuTouched){syncingGpu=true;gpuSelection.SelectedIndex=raw-1;syncingGpu=false;}
             bool supported=!snapshot.ContainsKey("supported")||snapshot["supported"]=="True";
@@ -985,7 +1063,7 @@ namespace GTBook
 			}
 			base.ClientSize = new Size(1080, 800);
 			foreach(string effect in RearLighting.Names){
-                rearEffect.SelectedItem=effect;rearState.PreviewDraft=true;UpdateRearIndicator();Application.DoEvents();
+                SelectRearLook(effect);rearState.PreviewDraft=true;UpdateRearIndicator();Application.DoEvents();
                 using(var image=new Bitmap(control.Width,control.Height)){control.DrawToBitmap(image,new Rectangle(0,0,image.Width,image.Height));image.Save(Path.Combine(directory,"Rear-preview-"+effect+".png"));}
             }
 			rearState.PreviewDraft=false;UpdateRearIndicator();
@@ -1085,10 +1163,10 @@ namespace GTBook
             foreach(int width in new[]{860,1080,1920}){
                 ClientSize=new Size(width,1080);ShowPage("Lighting");PerformLayout();page.PerformLayout();Application.DoEvents();
                 foreach(string effect in RearLighting.Names){
-                    rearEffect.SelectedItem=effect;UpdateRearIndicator();
-                    if(rearSecondColor.Enabled!=RearLighting.UsesSecondColour(effect)||rearSpeed.Enabled!=(effect=="Breathing"))throw new Exception("Wrong rear controls: "+effect);
+                    rearEffects[effect].PerformClick();
+                    if(!rearEffects[effect].Selected||rearEditor.Visible!=(effect!="Default")||rearSecondBright.Visible!=RearLighting.UsesSecondColour(effect))throw new Exception("Wrong rear controls: "+effect);
                     if(rearStopMusicButton.Enabled)throw new Exception("Stop music is enabled without a worker.");
-                    foreach(Control control in new Control[]{rearEffect,rearColor,rearSecondColor,rearOnButton,rearOffButton,rearApplyButton,rearStopMusicButton}){
+                    foreach(Control control in new Control[]{rearColor,rearSecondColor,rearOnButton,rearOffButton,rearApplyButton,rearStopMusicButton}.Concat(rearEffects.Values)){
                         if(control.Visible&&(control.Left<0||control.Right>control.Parent.ClientSize.Width||control.Height<30))throw new Exception("Rear control clipped at "+width);
                     }
                     if(rearOnButton.Right>=rearOffButton.Left||rearOffButton.Height<50)throw new Exception("Rear actions overlap or are too small.");
@@ -1374,6 +1452,7 @@ namespace GTBook
 			page.ResumeLayout();
 			SetPreviewAnimation(page, base.Visible && !resizingWindow);
             UpdateUiPolling();
+            if(RearCardVisible)TriggerImmediateRefreshIfVisible();
             if(title=="Device & help"&&!preview&&!deviceHelpShowGuide)BeginInvoke((Action)async delegate{await LoadDeviceInfo();});
             if(title=="Settings"){RefreshUpdateUi();if(!preview)BeginInvoke((Action)async delegate{await CheckForUpdatesAsync(false);});}
             if(!preview&&(title=="Overview"||title=="Settings")&&Visible&&!busy&&!takingControl&&IsHandleCreated)BeginInvoke((Action)async delegate{if(!IsDisposed&&!busy)await Run(new Request{Action="refresh"},null,true);});
@@ -1413,10 +1492,38 @@ namespace GTBook
 			return livePreview2;
 		}
 
-		private void RearEdited()
-		{
-			rearState.Edited(rear);
+        private void SelectRearLook(string effect){
+            if(rear.Effect!=effect){
+                RearLighting.RememberLook(rear);
+                RearLighting.SelectLook(rear,effect);
+                SyncRearLook();
+            }
+            RearEdited();
+        }
+
+        private void SyncRearLook(){
+            if(rearEditor==null||rearEditor.IsDisposed)return;
+            syncingRearEditor=true;
+            try{
+                rearBright.Value=rear.Brightness;
+                rearSecondBright.Value=RearLighting.SecondBrightness(rear);
+                foreach(var colour in new[]{rearColor,rearSecondColor}){
+                    int i=colour==rearColor?0:1;
+                    string hex=rear.Colors[i];
+                    colour.BackColor=ColorTranslator.FromHtml(hex);
+                    colour.ForeColor=LightingColour.TextOn(colour.BackColor);
+                    colour.Text=hex;colour.Tag=hex;colour.AccessibleName="Colour "+(i+1)+" "+hex;
+                }
+            }finally{syncingRearEditor=false;}
+        }
+
+        private void RearEdited(){ RearEdited(true); }
+
+        private void RearEdited(bool applyWhileOn){
+            rearState.Edited(rear);
             rearState.PreviewDraft=rearState.HasEdits;
+            rearEditTimer.Stop();
+            if(applyWhileOn&&!preview&&!HardwareUnavailable&&rearState.CanApply(rear))rearEditTimer.Start();
             UpdateRearIndicator();
         }
 
@@ -1425,9 +1532,10 @@ namespace GTBook
             if(rearOffButton!=null&&!rearOffButton.IsDisposed){
                 bool music=RearLighting.IsMusic(rear.Effect),editing=!rearBusy&&!busy;
                 rearOnButton.Enabled=editing&&rearState.PowerOn!=true;
-                rearOnButton.Primary=rearOnButton.Enabled;
+                rearOnButton.Selected=rearState.PowerOn==true;
                 rearOffButton.Enabled=editing&&rearState.PowerOn!=false;
-                rearApplyButton.Visible=rearState.PowerOn==true;
+                rearOffButton.Selected=rearState.PowerOn==false;
+                rearApplyButton.Visible=rearState.CanApply(rear)&&!rearEditTimer.Enabled&&!rearBusy;
                 rearApplyButton.Enabled=editing&&rearState.CanApply(rear);
                 rearApplyButton.Text=music&&!rearState.MusicActive?"Start music sync":"Apply changes";
                 rearApplyButton.Tag=rearApplyButton.Text;
@@ -1435,8 +1543,10 @@ namespace GTBook
                 rearStopMusicButton.Visible=musicTask!=null&&!musicTask.IsCompleted;
                 rearStopMusicButton.Enabled=editing&&musicTask!=null&&!musicTask.IsCompleted;
                 rearEditor.Enabled=editing;
+                rearEffects["Default"].Parent.Enabled=editing;
+                foreach(var effect in rearEffects)effect.Value.Selected=effect.Key==rear.Effect;
                 rearSecondColor.Enabled=RearLighting.UsesSecondColour(rear.Effect);
-                rearSpeed.Enabled=rear.Effect=="Breathing";
+                rearSecondBright.Enabled=rearSecondColor.Enabled;
                 rearEffectHint.Text=RearLighting.Description(rear.Effect);
             }
 			if (rearIllustration != null && !rearIllustration.IsDisposed)
@@ -1461,6 +1571,8 @@ namespace GTBook
         }
 
         private async Task ApplyRear(){
+            rearEditTimer.Stop();
+            RearLighting.RememberLook(rear);
             var request=Copy(rear,RearLighting.IsMusic(rear.Effect)?"rear-music":"rear");
             if(request.Action=="rear-music")await StartMusic(request);
             else await Run(request,"rear");
@@ -1658,6 +1770,7 @@ namespace GTBook
                     try{await QueueKeyboard(request);}
                     finally{keyboardPending--;if(keyboardPending==0&&!IsDisposed)SyncKeyboardEditor();}
                 }else if(state=="On"){
+                    rearEditTimer.Stop();
                     await Run(new Request{Action="rear-off"},null,false,true);
                 }else{
                     var preset=Store.Load("rear");
@@ -2445,85 +2558,109 @@ namespace GTBook
 		}
 
         private void BuildRearCard(){
-            var card=Card("Rear light bar","Reading rear light status…",520);
+            var card=Card("Rear light bar","Reading rear light power…",460);
             rearCardRef=card;
-            Label cardDesc=card.Controls.OfType<Label>().Last();
-            rearIllustration=new LivePreview{Target="rear",Selection=()=>rearState.Illustration(rear),Caption=()=>rearState.Caption(rear),Badge=()=>rearState.Badge};
-            rearOutcome=cardDesc;
+            card.VisibleChanged+=(s,e)=>{
+                if(selectedPage!="Lighting"||card!=rearCardRef||IsDisposed)return;
+                UpdateUiPolling();
+                if(card.Visible)TriggerImmediateRefreshIfVisible();
+            };
+            rearOutcome=card.Controls.OfType<Label>().Last();
             rearOutcome.Font=new Font("Segoe UI",11f,FontStyle.Bold);
-            var actions=new BufferedPanel{BackColor=Color.Transparent};card.Controls.Add(actions);
-            rearOnButton=(RaisedButton)Button("Turn on",async()=>await RearAction(ApplyRear));
-            rearOffButton=(RaisedButton)Button("Turn off",async()=>await RearAction(()=>Run(new Request{Action="rear-off"},null)));
-            var check=Button("Check status",async()=>await RearAction(()=>Run(new Request{Action="refresh"},null)));
-            actions.Controls.AddRange(new Control[]{rearOnButton,rearOffButton,check});
-            rearIllustration.SetBounds(S(20),S(68),card.Width-S(40),S(110));rearIllustration.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;card.Controls.Add(rearIllustration);
-            rearEditor=new BufferedPanel{Location=new Point(S(20),S(186)),Size=new Size(card.Width-S(40),S(168)),Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right,BackColor=Color.Transparent};card.Controls.Add(rearEditor);
-            var effectLabel=Label("Effect",9,true);var firstLabel=Label("Colour 1",9,true);var secondLabel=Label("Colour 2",9,true);
-            rearEditor.Controls.Add(effectLabel);rearEditor.Controls.Add(firstLabel);rearEditor.Controls.Add(secondLabel);
-            rearEffect=Effect(rearEditor,RearLighting.Names,rear.Effect,S(22));rearEffect.AccessibleName="Rear light effect";
-            rearColor=ColorButton(rearEditor,rear.Colors[0],"Colour 1",0,S(22),hex=>{rear.Colors[0]=hex;RearEdited();},true);
-            rearSecondColor=ColorButton(rearEditor,rear.Colors[1],"Colour 2",0,S(22),hex=>{rear.Colors[1]=hex;RearEdited();},true);
-            rearEffectHint=Label(RearLighting.Description(rear.Effect),9);rearEffectHint.SetBounds(0,S(66),rearEditor.Width,S(28));rearEffectHint.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;rearEditor.Controls.Add(rearEffectHint);
-            var brightnessPanel=new BufferedPanel{Location=new Point(0,S(98)),Size=new Size(S(250),S(58)),BackColor=Theme.White};var speedPanel=new BufferedPanel{Location=new Point(S(280),S(98)),Size=new Size(S(250),S(58)),BackColor=Theme.White};
-            rearEditor.Controls.Add(brightnessPanel);rearEditor.Controls.Add(speedPanel);
-            if(rear.Brightness==0)rear.Brightness=new Request().Brightness; // A saved zero remains Off until Turn on.
-            rearBright=Slider(brightnessPanel,rear.Brightness,S(4),0,100,"Brightness");rearBright.Minimum=1;rearSpeed=Slider(speedPanel,rear.Speed,S(4),0,9,"Breathing speed");
-            rearEffect.SelectedIndexChanged+=(s,e)=>{rear.Effect=rearEffect.Text;RearEdited();};
-            rearBright.ValueChanged+=(s,e)=>{rear.Brightness=rearBright.Value;RearEdited();};rearSpeed.ValueChanged+=(s,e)=>{rear.Speed=rearSpeed.Value;RearEdited();};
+            var actions=new BufferedPanel{BackColor=Color.Transparent};
+            rearOnButton=(RaisedButton)Button("On",async()=>await RearAction(ApplyRear));
+            rearOffButton=(RaisedButton)Button("Off",async()=>{
+                rearEditTimer.Stop();
+                await RearAction(()=>Run(new Request{Action="rear-off"},null));
+            });
+            actions.Controls.AddRange(new Control[]{rearOnButton,rearOffButton});
+            rearIllustration=new LivePreview{Target="rear",Selection=()=>rearState.Illustration(rear),Caption=()=>rearState.Caption(rear),Badge=()=>rearState.Badge};
+            var shortcut=Label("Fn+Space  ·  Toggle rear light",9);
+            var effects=new BufferedPanel{BackColor=Color.Transparent};
+            var groups=new[]{Label("Single colour",9,true),Label("Music",9,true),Label("Game",9,true)};
+            effects.Controls.AddRange(groups);
+            rearEffects.Clear();
+            foreach(string effect in RearLighting.Names){
+                string selected=effect;
+                var button=(RaisedButton)Button(RearLighting.Label(effect),()=>SelectRearLook(selected));
+                rearEffects.Add(effect,button);
+                effects.Controls.Add(button);
+            }
+            var reset=Button("Reset rear effects",async()=>{
+                rear.RearLooks=null;
+                RearLighting.SelectLook(rear,"Default");
+                SyncRearLook();
+                RearEdited(false);
+                if(rearState.PowerOn==true)await RearAction(ApplyRear);
+            });
+            effects.Controls.Add(reset);
+            rearEditor=new BufferedPanel{BackColor=Color.Transparent};
+            rearColor=ColorButton(rearEditor,rear.Colors[0],"Colour 1",0,0,hex=>{rear.Colors[0]=hex;RearEdited();},true);
+            rearSecondColor=ColorButton(rearEditor,rear.Colors[1],"Colour 2",0,0,hex=>{rear.Colors[1]=hex;RearEdited();},true);
+            var first=new BufferedPanel{Width=S(200),BackColor=Theme.White};
+            var second=new BufferedPanel{Width=S(200),BackColor=Theme.White};
+            rearEditor.Controls.AddRange(new Control[]{first,second});
+            if(rear.Brightness==0)rear.Brightness=new Request().Brightness;
+            rearBright=Slider(first,rear.Brightness,S(4),0,100,"Brightness");
+            rearBright.Minimum=1;
+            rearSecondBright=Slider(second,RearLighting.SecondBrightness(rear),S(4),0,100,"Colour 2 brightness");
+            rearBright.AccessibleName="Rear colour 1 brightness";
+            rearSecondBright.AccessibleName="Rear colour 2 brightness";
+            rearBright.ValueChanged+=(s,e)=>{if(!syncingRearEditor){rear.Brightness=rearBright.Value;RearEdited();}};
+            rearSecondBright.ValueChanged+=(s,e)=>{if(!syncingRearEditor){rear.RearSecondBrightness=rearSecondBright.Value;RearEdited();}};
+            rearEffectHint=Label(RearLighting.Description(rear.Effect),9);
             rearApplyButton=(RaisedButton)Button("Apply changes",async()=>await RearAction(ApplyRear));
-            rearStopMusicButton=(RaisedButton)Button("Stop music",async()=>await RearAction(async()=>{await StopMusic();status.Text=rearResult;}));
-            card.Controls.AddRange(new Control[]{rearApplyButton,rearStopMusicButton});
-            bool layingOutRear=false;
+            rearStopMusicButton=(RaisedButton)Button("Stop music",async()=>{
+                rearEditTimer.Stop();
+                await RearAction(async()=>{await StopMusic();status.Text=rearResult;});
+            });
+            card.Controls.AddRange(new Control[]{actions,shortcut,rearIllustration,effects,rearEditor,rearEffectHint,rearApplyButton,rearStopMusicButton});
+            bool layingOut=false;
             Action layout=()=>{
-                if(layingOutRear||card.IsDisposed)return;
-                layingOutRear=true;
+                if(layingOut||card.IsDisposed)return;
+                layingOut=true;
                 try{
-                    float s=card.DeviceDpi>0?card.DeviceDpi/96f:DpiScale;
-                    int padX=S(20),innerW=Math.Max(S(200),card.Width-2*padX);
-                    if(card.Controls.Count>0&&card.Controls[0] is Label){
-                        Label t=(Label)card.Controls[0];
-                        t.Location=new Point(padX,S(12));
-                        t.Width=innerW;
-                        t.Height=MeasureLabelHeight(t,innerW,S(28));
-                        cardDesc.Top=t.Bottom+S(2);
+                    ReflowCardHeader(card,rearOutcome);
+                    int x=S(20),width=card.Width-2*x,gap=S(8),col=(width-2*gap)/3;
+                    int half=(width-gap)/2;
+                    actions.SetBounds(x,rearOutcome.Bottom+S(4),width,S(50));
+                    rearOnButton.SetBounds(0,0,half,actions.Height);
+                    rearOffButton.SetBounds(half+gap,0,half,actions.Height);
+                    shortcut.SetBounds(x,actions.Bottom,width,S(18));
+                    rearIllustration.SetBounds(x,shortcut.Bottom+S(2),width,S(106));
+                    effects.SetBounds(x,rearIllustration.Bottom+S(5),width,S(122));
+                    for(int i=0;i<groups.Length;i++){
+                        int left=i*(col+gap);
+                        groups[i].SetBounds(left,0,col,S(18));
+                        rearEffects[RearLighting.Names[2*i]].SetBounds(left,S(18),col,S(34));
+                        rearEffects[RearLighting.Names[2*i+1]].SetBounds(left,S(52),col,S(34));
                     }
-                    cardDesc.Left=padX;
-                    cardDesc.Width=innerW;
-                    cardDesc.Height=MeasureLabelHeight(cardDesc,innerW,S(20));
-                    int buttonGap=S(8),buttonW=Math.Min(S(140),(innerW-2*buttonGap)/3);
-                    actions.SetBounds(padX,cardDesc.Bottom+S(6),innerW,S(50));
-                    rearOnButton.SetBounds(0,0,buttonW,actions.Height);
-                    rearOffButton.SetBounds(buttonW+buttonGap,0,buttonW,actions.Height);
-                    check.SetBounds(innerW-buttonW,0,buttonW,actions.Height);
-                    rearIllustration.SetBounds(padX,actions.Bottom+S(12),innerW,S(110));
-                    rearEditor.Location=new Point(padX,rearIllustration.Bottom+S(8));
-                    rearEditor.Width=innerW;
+                    rearEffects["Default"].SetBounds(0,S(88),half,S(34));
+                    reset.SetBounds(half+gap,S(88),half,S(34));
                     bool twoColours=RearLighting.UsesSecondColour(rear.Effect);
-                    secondLabel.Visible=rearSecondColor.Visible=twoColours;
-                    speedPanel.Visible=rear.Effect=="Breathing";
-                    int gap=(int)(10*s),width=rearEditor.ClientSize.Width;
-                    int col=twoColours?(width-2*gap)/3:(width-gap)/2;
-                    effectLabel.SetBounds(0,0,col,(int)(20*s));firstLabel.SetBounds(col+gap,0,col,(int)(20*s));secondLabel.SetBounds(2*(col+gap),0,col,(int)(20*s));
-                    rearEffect.SetBounds(0,(int)(22*s),col,(int)(36*s));rearColor.SetBounds(col+gap,(int)(22*s),col,(int)(38*s));rearSecondColor.SetBounds(2*(col+gap),(int)(22*s),col,(int)(38*s));
-                    int rowBottom=Math.Max(rearEffect.Bottom,rearColor.Bottom);
-                    rearEffectHint.Location=new Point(0,rowBottom+S(4));
-                    rearEffectHint.Width=width;
-                    rearEffectHint.Height=MeasureLabelHeight(rearEffectHint,width,S(22));
-                    int half=Math.Max(S(80),(width-gap)/2);
-                    int sliderRowTop=rearEffectHint.Bottom+S(4);
-                    rearBright.Location=new Point(0,S(22));rearBright.Width=rear.Effect=="Breathing"?half:width;
-                    rearSpeed.Location=new Point(0,S(22));rearSpeed.Width=half;
-                    int sliderH=Math.Max(S(56),Math.Max(rearBright.Bottom,rearSpeed.Bottom)+S(2));
-                    brightnessPanel.SetBounds(0,sliderRowTop,rearBright.Width,sliderH);
-                    speedPanel.SetBounds(half+gap,sliderRowTop,half,sliderH);
-                    foreach(var pPanel in new[]{brightnessPanel,speedPanel})foreach(Label label in pPanel.Controls.OfType<Label>()){label.Location=new Point(S(4),0);label.Width=Math.Max(S(40),pPanel.Width-label.Left);label.Height=S(22);}
-                    rearEditor.Height=brightnessPanel.Bottom+S(2);
-                    rearApplyButton.SetBounds(padX,rearEditor.Bottom+S(6),buttonW,S(42));
-                    rearStopMusicButton.SetBounds(padX+buttonW+buttonGap,rearApplyButton.Top,buttonW,S(42));
-                    card.Height=(rearState.PowerOn==true||musicTask!=null?rearApplyButton.Bottom:rearEditor.Bottom)+S(14);
-                }finally{
-                    layingOutRear=false;
-                }
+                    bool custom=rear.Effect!="Default";
+                    rearEditor.Visible=custom;
+                    rearSecondColor.Visible=second.Visible=twoColours;
+                    rearEditor.SetBounds(x,effects.Bottom+S(5),width,S(59));
+                    int controlWidth=twoColours?half:width;
+                    int swatch=Math.Min(S(110),(controlWidth-gap)/2);
+                    rearColor.SetBounds(0,S(10),swatch,S(38));
+                    rearSecondColor.SetBounds(half+gap,S(10),swatch,S(38));
+                    first.SetBounds(swatch+gap,0,controlWidth-swatch-gap,S(59));
+                    second.SetBounds(half+swatch+2*gap,0,half-swatch-gap,S(59));
+                    foreach(Panel panel in new[]{first,second}){
+                        var label=panel.Controls.OfType<Label>().Single();
+                        var track=panel.Controls.OfType<TrackBar>().Single();
+                        track.AutoSize=false;
+                        label.SetBounds(S(3),0,panel.Width-S(3),S(22));
+                        track.SetBounds(0,S(22),panel.Width,S(36));
+                    }
+                    int bottom=custom?rearEditor.Bottom:effects.Bottom;
+                    rearEffectHint.SetBounds(x,bottom+S(3),width,MeasureLabelHeight(rearEffectHint,width,S(18)));
+                    rearApplyButton.SetBounds(x,rearEffectHint.Bottom+S(2),half,S(36));
+                    rearStopMusicButton.SetBounds(x+half+gap,rearApplyButton.Top,half,S(36));
+                    card.Height=(rearApplyButton.Visible||rearStopMusicButton.Visible?rearApplyButton.Bottom:rearEffectHint.Bottom)+S(10);
+                }finally{layingOut=false;}
             };
             RegisterCardReflow(card,layout);
             layout();UpdateRearIndicator();
@@ -2541,6 +2678,8 @@ namespace GTBook
 			request.Speed = r.Speed;
 			request.Mode = r.Mode;
 			request.RearPowerEnabled = r.RearPowerEnabled;
+            request.RearSecondBrightness=r.RearSecondBrightness;
+            if(r.RearLooks!=null)request.RearLooks=new Dictionary<string,RearLook>(r.RearLooks);
 			request.KeepAwake = r.KeepAwake;
 			request.ZoneEffect = r.ZoneEffect;
             request.Direction=r.Direction;
@@ -2669,7 +2808,7 @@ namespace GTBook
                 keyboard.Effect = "Static"; rear.Effect = "Static";
                 keyboard.Brightness = (rear.Brightness = 65);
                 for (int j = 0; j < 4; j++) keyboard.Colors[j] = (rear.Colors[j] = "#7600FF");
-                RearEdited(); ClearCachedPage("Lighting"); ShowPage("Lighting");
+                RearEdited(false); ClearCachedPage("Lighting"); ShowPage("Lighting");
                 status.Text = "Default choices selected. Press Apply to send them to the device.";
             });
             powerCard.Controls.Add(openShots); powerCard.Controls.Add(resetLights);
@@ -3113,7 +3252,7 @@ namespace GTBook
 				{
                     bool timedOut=!pending.IsCompleted;
 					await StopMusic();
-                    if(timedOut){rearState.Failed();rearResult="Music sync did not acknowledge its first frame. Use Check status before retrying.";UpdateRearIndicator();}
+                    if(timedOut){rearState.Failed();rearResult="Music sync did not acknowledge its first frame. Retry once rear power is shown.";UpdateRearIndicator();}
 					status.Text = rearResult;
                     if(request.Feedback=="rear-toggle")NotifyApplied(request,Reply.Fail(rearResult));
 					return;
@@ -3913,12 +4052,13 @@ namespace GTBook
 			}
 		}
 
-        private void NotifyApplied(Request request,Reply reply,bool passive=false)
+        private async void NotifyApplied(Request request,Reply reply,bool passive=false)
         {
             if(request.FeedbackSequence!=0&&request.FeedbackSequence!=keyboardFeedbackSequence)return;
             if(IsDisposed)return;
             var notice=FeedbackNotice.Applied(request,reply);
             notice.IsPassive=passive;
+            int previousMode=confirmedMode;
             if(notice.Kind==FeedbackKind.Mode){
                 bool changed=confirmedMode!=notice.Mode;confirmedMode=notice.Mode;
                 if(modeObserver!=null)modeObserver.Confirm(notice.Mode>2?2:notice.Mode);
@@ -3938,6 +4078,8 @@ namespace GTBook
                 if(!preview)SynchronizePower(confirmedMode,autoEnergySaver);
             }
             shortcutToast.Notify(notice);
+            if(!preview&&confirmedMode>=0&&previousMode>=0&&Math.Min(2,confirmedMode)!=Math.Min(2,previousMode)&&rearState.FollowsPowerMode)
+                await Run(new Request{Action="rear",Effect="Default"},null,true);
         }
 
         private void SetAutoEnergySaver(bool enabled)
@@ -3996,6 +4138,20 @@ namespace GTBook
             if(confirmedMode<0&&mode=="Performance"&&cooling=="Full fan override")requested=EnergySaver.IsTurboSchemeActive();
             snapshot["mode"]=PerformanceModes.DisplayMode(mode,cooling,requested);
         }
+        private async Task RefreshRearPower(){
+            if(preview||HardwareUnavailable||!RearCardVisible||WindowState==FormWindowState.Minimized||busy||rearBusy||takingControl||refreshingReadings||keyboardPending>0||!operations.Wait(0))return;
+            int generation=hardwareGeneration,revision=rearCommandRevision;
+            try{
+                var reply=await Task.Run(()=>ExecuteHardware(new Request{Action="lighting-power"}));
+                if(!CanRestoreRear(generation,revision)||!RearCardVisible)return;
+                string power;
+                if(reply.Ok&&reply.Data.TryGetValue("rear-power",out power)&&(power=="On"||power=="Off")){
+                    rearState.ObservePower(power=="On");
+                    UpdateRearIndicator();
+                }
+            }catch(Exception error){Store.Log("Read rear power | "+error.Message);}
+            finally{operations.Release();}
+        }
         private async Task RefreshReadings(){
             if(preview||HardwareUnavailable||refreshingReadings||busy||keyboardPending>0)return;
             refreshingReadings=true;
@@ -4003,12 +4159,15 @@ namespace GTBook
             try{
                 var reply=await Task.Run(()=>ExecuteHardware(new Request{Action="refresh"}));
                 if(HardwareUnavailable||busy||revision!=settingsRevision)return;
-                hardwareReady=reply.Ok&&reply.Data.ContainsKey("mode");readingsFailed=!reply.Ok;
+                hardwareReady=reply.Ok&&reply.Data.ContainsKey("mode");
+                bool wasFailed=readingsFailed;
+                readingsFailed=!reply.Ok;
                 if(reply.Ok){
                     MergeHardwareReply(reply);
                     readingsUpdatedUtc=DateTime.UtcNow;
                     if(reply.Data.ContainsKey("rear-power"))rearState.ObservePower(reply.Data["rear-power"]=="On");
                     else if(reply.Data.ContainsKey("rear-power-read-error"))rearState.Failed();
+                    if(wasFailed||status.ForeColor!=ink||status.Text.StartsWith("Getting to know")){status.Text="Readings updated · "+DateTime.Now.ToString("HH:mm:ss");status.ForeColor=ink;}
                     UpdateValues();TrackPerformanceMode();
                 }else UpdateReadingsStamp();
             }finally{refreshingReadings=false;}
@@ -4151,6 +4310,10 @@ namespace GTBook
 					if (reply.Ok)
 					{
 						rearState.Applied(r);
+                        if(background&&r.Effect=="Default"){
+                            rearState.Edited(rear);
+                            rearState.PreviewDraft=rearState.HasEdits;
+                        }
                         if(!background&&saveName==null&&r.Action=="rear-off"){
                             try{Store.SaveRearPowerEnabled(Path.Combine(Store.DirectoryPath,"rear.json"),false);}
                             catch(Exception error){status.Text+=" · Preferences could not be saved: "+error.Message;Store.Log(status.Text);}

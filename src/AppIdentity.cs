@@ -6,9 +6,9 @@ using System.Reflection;
 [assembly: AssemblyProduct("GTBOOK Essentials")]
 [assembly: AssemblyDescription("Keyboard lighting, cooling and laptop essentials")]
 [assembly: AssemblyCompany(GTBook.AppIdentity.Developer)]
-[assembly: AssemblyVersion("2.1.12.0")]
-[assembly: AssemblyFileVersion("2.1.12.0")]
-[assembly: AssemblyInformationalVersion("2.1.12")]
+[assembly: AssemblyVersion("2.1.15.0")]
+[assembly: AssemblyFileVersion("2.1.15.0")]
+[assembly: AssemblyInformationalVersion("2.1.15")]
 
 namespace GTBook {
     public static class AppIdentity {

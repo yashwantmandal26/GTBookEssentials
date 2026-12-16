@@ -5,6 +5,14 @@ using System.Threading;
 namespace GTBook {
     public static class PerformanceModes {
         public static readonly string[] Names={"Quiet","Balanced","Performance","Turbo"};
+        internal static string FeatureDescription(int mode) {
+            switch (mode) {
+                case 1: return "Adapts power to the workload and lets the laptop manage fan speeds automatically.";
+                case 2: return "Selects the laptop’s higher-performance profile and Windows performance preference.";
+                case 3: return "Runs the fans at full speed and applies the GTBOOK Ultimate Performance power plan.";
+                default: return "";
+            }
+        }
         public static int Index(string name){return Array.IndexOf(Names,name);}
         public static string DisplayMode(string mode,string cooling,bool turboRequested){
             if(mode=="Turbo"&&cooling=="Firmware auto")return "Performance";

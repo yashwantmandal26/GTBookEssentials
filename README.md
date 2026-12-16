@@ -38,16 +38,16 @@ To update, use **Settings → App updates** or run a newer installer from Releas
 
 ## Performance and cooling
 
-Use **Overview** to switch modes and monitor CPU and GPU temperatures, fan speeds, battery charge, memory, and storage.
+Switch modes from **Overview** or **Settings → Performance, cooling & tools**. Hover over **Balanced** (the laptop’s Medium mode), **Performance**, or **Turbo** for a short description. **Overview** also shows temperatures, fan speeds, battery charge, memory, and storage.
 
 | Mode | What it does |
 | --- | --- |
 | **Quiet** | Uses the quiet firmware profile. You can also enable Windows Energy saver with this mode. |
-| **Balanced** | Uses adaptive performance and firmware-controlled cooling. |
-| **Performance** | Selects the higher-performance firmware profile. |
-| **Turbo** | Requests full fans and maximum Windows performance. Select **Turbo** or hold the on-screen **Performance** button for 1.5 seconds. |
+| **Balanced** | Adapts power to the workload and lets the laptop manage fan speeds automatically. |
+| **Performance** | Selects the laptop’s higher-performance profile and Windows performance preference. |
+| **Turbo** | Runs the fans at full speed and applies the GTBOOK Ultimate Performance power plan. |
 
-Use **Fan Max** for full cooling on its own. Select **Auto fans** or **Restore auto cooling** to return fan control to the firmware.
+Click **Turbo** in the app to activate it. Switching from Turbo to another mode restores automatic cooling and the previous Windows power plan. **Fan Max** runs the fans at full speed on its own.
 
 ## RGB lighting
 
@@ -79,7 +79,7 @@ Manage F1–F3 and screenshot interception in **Settings → Laptop shortcut key
 ## Device settings and diagnostics
 
 - **GPU mode** — Save an **iGPU only**, **Hybrid**, or **dGPU only** firmware request. Restart Windows to apply it. The app marks the request pending until reboot.
-- **USB charging while off** — Choose the firmware charging setting in **Settings → Cooling, USB & tools**. If a device still receives power after shutdown, check the affected port after a full shutdown. [USB shutdown guide](docs/USB_SHUTDOWN.md)
+- **USB charging while off** — Choose the firmware charging setting in **Settings → Performance, cooling & tools**. If a device still receives power after shutdown, check the affected port after a full shutdown. [USB shutdown guide](docs/USB_SHUTDOWN.md)
 - **Device & help** — Review battery health, firmware, CPU, memory, graphics, and storage. Use **Save diagnostics** to export a local report, or open **App guide** to search for a control or shortcut.
 - **About** — See the installed version, meet the developer, or open the issue tracker from **Device & help → About**.
 

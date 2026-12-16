@@ -2190,9 +2190,9 @@ namespace GTBook {
             test("Turbo command, live refresh, automatic cooling and partial failure keep UI and power policy consistent",()=>{
                 using(var form=new MainWindow(false)){
                     var modes=new List<int>();form.SynchronizePower=(mode,enabled)=>modes.Add(mode);SetPrivateField(form,"modeSounds",false);
-                    int requested=-1;bool partial=false;
+                    int requested=-1;bool partial=false,restoredCooling=false;
                     form.ExecuteHardware=r=>{
-                        if(r.Action=="mode"){requested=r.Mode;if(partial)return new Reply{Ok=false,Data=new Dictionary<string,string>{{"mode","Performance"},{"cooling","Firmware auto"},{"partial","True"}}};return new Reply{Ok=true,Data=new Dictionary<string,string>{{"mode",PerformanceModes.Names[r.Mode]},{"cooling",r.Mode==3?"Full fan override":"Firmware auto"}}};}
+                        if(r.Action=="mode"){requested=r.Mode;restoredCooling=r.RestoreAutoCooling;if(partial)return new Reply{Ok=false,Data=new Dictionary<string,string>{{"mode","Performance"},{"cooling","Firmware auto"},{"partial","True"}}};return new Reply{Ok=true,Data=new Dictionary<string,string>{{"mode",PerformanceModes.Names[r.Mode]},{"cooling",r.Mode==3?"Full fan override":"Firmware auto"}}};}
                         return new Reply{Ok=true,Data=new Dictionary<string,string>{{"mode","Performance"},{"cooling",r.Action=="auto"?"Firmware auto":"Full fan override"}}};
                     };
                     DrainUiTask(InvokeTask(form,"Run",new Request{Action="mode",Mode=3},null,false,false));
@@ -2202,6 +2202,16 @@ namespace GTBook {
                     DrainUiTask(InvokeTask(form,"Run",new Request{Action="auto"},null,false,false));Check(snapshot["mode"]=="Performance"&&(int)PrivateField(form,"confirmedMode")==2&&modes.Last()==2,"auto cooling left Turbo policy or state active");
                     partial=true;DrainUiTask(InvokeTask(form,"Run",new Request{Action="mode",Mode=3},null,false,false));
                     Check(snapshot["mode"]=="Performance"&&(int)PrivateField(form,"confirmedMode")==2&&modes.Last()==2,"partial Turbo was presented as full success");
+
+                    partial=false;
+                    var operations=(SemaphoreSlim)PrivateField(form,"operations");
+                    operations.Wait();
+                    var enter=InvokeTask(form,"RequestMode",3,false);
+                    var leave=InvokeTask(form,"RequestMode",2,false);
+                    operations.Release();
+                    DrainUiTask(System.Threading.Tasks.Task.WhenAll(enter,leave));
+                    Check(requested==2&&restoredCooling&&modes.Last()==2,
+                        "Performance queued behind Turbo did not release the full-fan override");
                 }
             });
             test("Turbo startup restoration requires matching owned Windows plan and confirmed fan override",()=>{

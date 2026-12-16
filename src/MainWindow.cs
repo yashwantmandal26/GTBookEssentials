@@ -95,7 +95,7 @@ namespace GTBook
         private bool rearResumeMusic;
         private CheckBox settingsRearResumeMusic;
         private int confirmedMode=-1;
-        private RaisedButton performanceModeButton;
+        private readonly ToolTip modeTooltips = new ToolTip { InitialDelay = 350, ReshowDelay = 100, AutoPopDelay = 8000 };
         private bool lastKeyboardStopOk=true;
         private bool hardwareReady,initializingHardware;
         private int hardwareGeneration;
@@ -353,6 +353,7 @@ namespace GTBook
 		{
 			MainWindow mainWindow = this;
 			this.preview = preview;
+            Disposed += (s, e) => modeTooltips.Dispose();
             keyboard = preview ? new Request() : Store.Load("keyboard");
             rear = preview ? new Request() : Store.Load("rear");
             rearEditTimer.Tick+=async (s,e)=>{
@@ -1306,6 +1307,7 @@ namespace GTBook
             if(buttons.Length!=4)throw new Exception("Expected 4 performance buttons, found "+buttons.Length);
             if(!buttons.Select(b=>b.Text).SequenceEqual(PerformanceModes.Names))throw new Exception("Unexpected mode button labels");
             snapshot["mode"]="Turbo";UpdateValues();
+            var performanceModeButton = (HoldModeButton)buttons[2];
             if(performanceModeButton.Text!="Performance"||performanceModeButton.Selected||!buttons[3].Selected)throw new Exception("Turbo must have its own selected button");
             if(modeTile.DetailText!="Ultimate boost · 0% battery saving")throw new Exception("Wrong Turbo detail text: "+modeTile.DetailText);
             performanceModeButton.HoldProgress=0.5f;
@@ -1313,6 +1315,22 @@ namespace GTBook
             performanceModeButton.HoldProgress=0f;
             snapshot["mode"]="Balanced";UpdateValues();
             if(performanceModeButton.Text!="Performance"||performanceModeButton.Selected||buttons[3].Selected)throw new Exception("Leaving Turbo did not clear the selected button");
+            VerifyModeTooltips(buttons);
+            ShowPage("Settings");
+            var settingsModes = settingsPowerCard.Controls.OfType<BufferedTableLayoutPanel>().Single();
+            var settingsButtons = settingsModes.Controls.OfType<RaisedButton>().ToArray();
+            VerifyModeTooltips(settingsButtons);
+            if (!settingsButtons[1].Selected || settingsButtons[3].Selected)
+                throw new Exception("Settings must show the same selected mode as Overview.");
+        }
+
+        private void VerifyModeTooltips(RaisedButton[] buttons) {
+            for (int mode = 1; mode < PerformanceModes.Names.Length; mode++) {
+                string description = PerformanceModes.FeatureDescription(mode);
+                if (string.IsNullOrEmpty(description) || modeTooltips.GetToolTip(buttons[mode]) != description ||
+                    buttons[mode].AccessibleDescription != description)
+                    throw new Exception("Missing mode description for " + PerformanceModes.Names[mode]);
+            }
         }
         internal void VerifyUpdateBadgeUi(){
             ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;Location=new Point(-32000,-32000);Show();
@@ -1723,8 +1741,7 @@ namespace GTBook
 			if (action.StartsWith("mode-"))
 			{
 				int mode = int.Parse(action.Substring(5));
-				string currentMode = snapshot.ContainsKey("mode") ? snapshot["mode"] : "";
-				await Run(PerformanceModes.SwitchRequest(mode, confirmedMode, currentMode), null, false, true);
+				await RequestMode(mode, true);
 				return;
 			}
             if(action=="keyboard-toggle"||action=="rear-toggle"){
@@ -1987,49 +2004,12 @@ namespace GTBook
 			});
 
 			SoftPanel softPanel2 = Card("Performance & cooling", "", 176);
-			Label perfSub = Label("Choose a mode. Turbo runs full fans and maximum Windows performance. You can also hold Performance for 1.5s.", 9.5f);
+			Label perfSub = Label("Hover over Balanced, Performance, or Turbo for details.", 9.5f);
 			perfSub.SetBounds(S(23), S(42), softPanel2.Width - S(46), S(20));
 			perfSub.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
 			softPanel2.Controls.Add(perfSub);
 
-			var modeGrid = new BufferedTableLayoutPanel
-			{
-				Location = new Point(S(22), S(66)),
-				Height = S(40),
-				Width = softPanel2.Width - S(44),
-				Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-				ColumnCount = 4,
-				RowCount = 1,
-				BackColor = Color.Transparent
-			};
-			float[] colWidths = new float[] { 24f, 24f, 28f, 24f };
-			for (int i = 0; i < 4; i++)
-			{
-				modeGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, colWidths[i]));
-			}
-			modeGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-			string[] array3 = PerformanceModes.Names;
-			for (int i = 0; i < 4; i++)
-			{
-				int mode = i;
-				Button button = Button(array3[i], async delegate
-				{
-					string currentMode = snapshot.ContainsKey("mode") ? snapshot["mode"] : "";
-					await Run(PerformanceModes.SwitchRequest(mode, confirmedMode, currentMode), null);
-				}, mode==2);
-				button.Tag = array3[i];
-				button.Dock = DockStyle.Fill;
-				button.Margin = new Padding(0, 0, i < 3 ? S(6) : 0, 0);
-                if(mode==2){
-                    var perfBtn=(HoldModeButton)button;performanceModeButton=perfBtn;
-                    perfBtn.HoldAccent=Color.FromArgb(255,65,20);
-                    perfBtn.CanStart=()=>!busy&&!HardwareUnavailable;
-                    perfBtn.AccessibleDescription="Click for Performance. Hold for 1.5 seconds for Turbo, or use the Turbo button.";
-                    perfBtn.TurboRequested+=async(s,e)=>await Run(PerformanceModes.SwitchRequest(3,confirmedMode,snapshot.ContainsKey("mode")?snapshot["mode"]:""),null);
-                }
-                if(mode==3)((RaisedButton)button).Accent=Color.FromArgb(235,68,42);
-				modeGrid.Controls.Add(button, i, 0);
-			}
+			var modeGrid = CreateModeButtons(compact: false);
 			softPanel2.Controls.Add(modeGrid);
 
 			Button button2 = Button("Restore auto cooling", async delegate
@@ -2781,9 +2761,11 @@ namespace GTBook
                 prefCard.Height = Math.Max(choice.Bottom, hideBtn.Bottom) + S(12);
             });
 
-            var powerCard = Card("Cooling, USB & tools", "Firmware fans, off-mode USB charging, captures, and reset.", 250);
+            var powerCard = Card("Performance, cooling & tools", "Hover over Balanced, Performance, or Turbo for details.", 250);
             settingsPowerCard = powerCard;
             Label powerDesc = powerCard.Controls.OfType<Label>().Last();
+            var settingsModes = CreateModeButtons(compact: true);
+            powerCard.Controls.Add(settingsModes);
             Button fanMaxBtn = Button("Fan Max", async delegate { await Run(new Request { Action = "fan", Enabled = true }, null); });
             Button autoFanBtn = Button("Auto fans", async delegate { await Run(new Request { Action = "auto" }, null); });
             powerCard.Controls.Add(fanMaxBtn); powerCard.Controls.Add(autoFanBtn);
@@ -2837,7 +2819,8 @@ namespace GTBook
                 int padX = S(20), innerW = Math.Max(S(160), powerCard.Width - 2 * padX), gap = S(8);
                 powerDesc.Left = padX; powerDesc.Width = innerW;
                 int bw = Math.Max(S(80), (innerW - gap) / 2);
-                int y = powerDesc.Bottom + S(8);
+                settingsModes.SetBounds(padX, powerDesc.Bottom + S(6), innerW, S(76));
+                int y = settingsModes.Bottom + S(6);
                 fanMaxBtn.SetBounds(padX, y, bw, S(36));
                 autoFanBtn.SetBounds(fanMaxBtn.Right + gap, y, bw, S(36));
                 usbHdr.SetBounds(padX, fanMaxBtn.Bottom + S(10), innerW, S(18));
@@ -4232,6 +4215,44 @@ namespace GTBook
                 }else UpdateReadingsStamp();
             }finally{refreshingReadings=false;}
         }
+        private BufferedTableLayoutPanel CreateModeButtons(bool compact) {
+            int columns = compact ? 2 : 4;
+            int rows = compact ? 2 : 1;
+            var grid = new BufferedTableLayoutPanel {
+                ColumnCount = columns, RowCount = rows, BackColor = Color.Transparent
+            };
+            for (int column = 0; column < columns; column++)
+                grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / columns));
+            for (int row = 0; row < rows; row++)
+                grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / rows));
+            for (int index = 0; index < PerformanceModes.Names.Length; index++) {
+                int mode = index;
+                int column = index % columns, row = index / columns;
+                var button = (RaisedButton)Button(PerformanceModes.Names[mode], async () => await RequestMode(mode), !compact && mode == 2);
+                button.Tag = PerformanceModes.Names[mode];
+                button.Dock = DockStyle.Fill;
+                button.Margin = new Padding(0, 0, column + 1 < columns ? S(6) : 0, row + 1 < rows ? S(4) : 0);
+                string description = PerformanceModes.FeatureDescription(mode);
+                if (description.Length > 0) {
+                    modeTooltips.SetToolTip(button, description);
+                    button.AccessibleDescription = description;
+                }
+                var holdButton = button as HoldModeButton;
+                if (holdButton != null) {
+                    holdButton.HoldAccent = Color.FromArgb(255, 65, 20);
+                    holdButton.CanStart = () => !HardwareUnavailable;
+                    holdButton.TurboRequested += async (s, e) => await RequestMode(3);
+                }
+                if (mode == 3) button.Accent = Color.FromArgb(235, 68, 42);
+                grid.Controls.Add(button, column, row);
+            }
+            return grid;
+        }
+
+        private Task RequestMode(int mode, bool fromShortcut = false) {
+            return Run(new Request { Action = "mode", Mode = mode }, null, fromShortcut: fromShortcut);
+        }
+
 		private async Task Run(Request r, string saveName, bool background = false, bool fromShortcut = false)
 		{
             if(HardwareUnavailable)return;
@@ -4243,10 +4264,7 @@ namespace GTBook
                 settingsRevision++;
                 if(r.Action=="mode"||r.Action=="screen-brightness"||r.Action=="auto"||r.Action=="fan"||r.Action=="usb")shortcutToast.Notify(FeedbackNotice.Pending(r));
                 if(r.Action=="mode"&&r.Mode>=0&&r.Mode<4){
-                    MarkMode(page,PerformanceModes.Names[r.Mode]);
-                    modeValue.Text=PerformanceModes.Names[r.Mode];
-                    UpdateModeTile(PerformanceModes.Names[r.Mode]);
-                    status.Text=PerformanceModes.Names[r.Mode]+" mode";status.ForeColor=ink;
+                    status.Text="Switching to "+PerformanceModes.Names[r.Mode]+"…";status.ForeColor=muted;
                 }
             }
 			if (preview)
@@ -4288,6 +4306,14 @@ namespace GTBook
 			}
 			try
 			{
+                if (r.Action == "mode") {
+                    string currentMode = snapshot.ContainsKey("mode") ? snapshot["mode"] : "";
+                    r.RestoreAutoCooling |= PerformanceModes.SwitchRequest(r.Mode, confirmedMode, currentMode).RestoreAutoCooling;
+                    if (!background) {
+                        status.Text = "Applying " + PerformanceModes.Names[r.Mode] + "…";
+                        Store.Log("Mode request | " + PerformanceModes.Names[r.Mode]);
+                    }
+                }
 				if (r.Action == "keyboard")
 				{
 					await StopKeyboardAnimation();

@@ -5,7 +5,7 @@
 
 A small, offline control center for your Infinix GTBook.
 
-**Version 2.1.12** adds an About tab under **Device & help**, with the installed version and links to the developer and issue tracker.
+**Version 2.1.15** adds mode controls to **Settings → Performance, cooling & tools** and short hover descriptions for Balanced, Performance, and Turbo in both Settings and Overview.
 
 Built and maintained by [Yashwant Mandal](https://github.com/yashwantmandal26).
 
@@ -27,7 +27,7 @@ No Python, Node or separate .NET SDK needed. A ZIP + `Install.bat` alternative i
 - Searchable **Device & help → App guide** explains shortcuts, buttons, power-mode tradeoffs and recovery steps, with 55 offline topics.
 - Light and dark themes with a one-click animated switch below the logo. Raised buttons, shaded edges and layered cards add depth; the chosen theme is remembered.
 - Rear-bar controls with larger Apply/Off buttons, explicit preview/status badges, two-colour native effects and acknowledged music startup.
-- Quiet / Balanced / Performance, hold Performance for Turbo, automatic cooling / full fans, temperatures and system readings.
+- Quiet / Balanced / Performance / Turbo, automatic cooling / full fans, temperatures and system readings. Click **Turbo** to apply full fans and the GTBOOK Ultimate Performance power plan.
 - Official RGB plus **15 four-zone animations**, direction, live previews and independent rear-bar lighting. New: Zoom Bloom, Meteor Shower, Starlight, Colour Cascade and Silk Flow.
 - GPU firmware requests, USB charging, screenshots, Windows-key lock and device specifications.
 - Window **X hides to tray**; tray **Exit** quits. Routine controls apply with one click.

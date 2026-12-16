@@ -831,7 +831,77 @@ namespace GTBook {
                 Check(ConfirmationPolicy.Required("gpu")&&ConfirmationPolicy.Required("startup")&&ConfirmationPolicy.Required("future-command"),"important or unknown actions need confirmation");
                 Check(ConfirmationPolicy.Headline(new Request{Action="gpu"})=="RESTART REQUIRED","GPU must lead with restart requirement");
                 Check(ConfirmationPolicy.Headline(new Request{Action="startup",Enabled=true}).EndsWith("ON")&&ConfirmationPolicy.Headline(new Request{Action="startup"}).EndsWith("OFF"),"startup headline missing desired state");
-                using(var prompt=new ApplyPreview(new Request{Action="gpu"},"Saved",true))Check(prompt.AcceptButton.DialogResult==DialogResult.Cancel,"Enter must default to Later rather than restart");
+            });
+            test("GPU restart uses one confirmation and a cancellable three-second countdown",()=>{
+                using(var prompt=new GpuRestartDialog("dGPU only",1)){
+                    Check(prompt.AcceptButton == prompt.CancelButton, "Enter must default to Cancel");
+                    Check(prompt.Controls.OfType<RaisedButton>().Any(button => button.Text == "Restart"),
+                        "The confirmation must use the plain Restart label");
+                    prompt.UpdateCountdown(4000);
+                    Check(prompt.DialogResult == DialogResult.None, "Countdown started before confirmation");
+                    prompt.BeginCountdown();
+                    prompt.UpdateCountdown(2999);
+                    Check(prompt.DialogResult == DialogResult.None, "Restart before the three-second deadline");
+                    Check(prompt.Controls.OfType<ProgressBar>().Single().Value == 2999, "The bar did not track the deadline");
+                    Check(prompt.Controls.OfType<Label>().All(label => !label.Text.Contains("second")), "The dialog displayed a written countdown");
+                    prompt.UpdateCountdown(3000);
+                    Check(prompt.DialogResult == DialogResult.OK, "Restart was not approved at the deadline");
+                }
+                using(var prompt=new GpuRestartDialog("dGPU only",1)){
+                    prompt.Shown += (sender,args) => {
+                        prompt.BeginCountdown();
+                        prompt.UpdateCountdown(2950);
+                        prompt.CancelButton.PerformClick();
+                    };
+                    Check(prompt.ShowDialog() == DialogResult.Cancel, "Cancel did not stop a running countdown");
+                    prompt.UpdateCountdown(3001);
+                    Check(prompt.DialogResult == DialogResult.Cancel, "Cancelled dialog approved the GPU change");
+                }
+            });
+            test("Rounded GPU picker commits a different menu choice exactly once",()=>{
+                using(var host = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000) })
+                using(var picker = new GpuModePicker { Width = 180, Height = 36 }){
+                    host.Controls.Add(picker);
+                    host.Show();
+                    int commits=0;
+                    picker.SelectionChangeCommitted += (sender,args) => commits++;
+                    picker.SelectedIndex=1;
+                    Check(commits==0&&picker.Text=="Hybrid","Programmatic selection committed a request");
+                    picker.PerformClick();
+                    var menu=(ToolStripDropDownMenu)PrivateField(picker,"menu");
+                    Check(picker.DroppedDown&&menu.Items.Count==3&&menu.Region!=null,"The rounded menu did not open");
+                    ((ToolStripMenuItem)menu.Items[1]).PerformClick();
+                    Check(commits==0&&!picker.DroppedDown,"Selecting the current mode submitted a request");
+                    picker.PerformClick();
+                    ((ToolStripMenuItem)menu.Items[2]).PerformClick();
+                    Check(commits==1&&picker.SelectedIndex==2&&!picker.DroppedDown,"New GPU mode did not commit exactly once");
+                }
+            });
+            test("Cancelling the GPU dropdown countdown restores the current selection without a firmware write",()=>{
+                using(var form=new MainWindow(false))
+                using(var cancel=new System.Windows.Forms.Timer{Interval=15}){
+                    int writes=0, prompts=0;
+                    form.ExecuteHardware=request=>{writes++;return Reply.Fail("Unexpected hardware request");};
+                    var snapshot=(Dictionary<string,string>)PrivateField(form,"snapshot");
+                    snapshot["gpu-raw"]="1";
+                    SetPrivateField(form,"bootGpuRaw",1);
+                    SetPrivateField(form,"displayedGpuRaw",1);
+                    var selection=(GpuModePicker)PrivateField(form,"gpuSelection");
+                    selection.Enabled=true;
+                    selection.SelectedIndex=1;
+                    cancel.Tick+=(sender,args)=>{
+                        var prompt=Application.OpenForms.OfType<GpuRestartDialog>().FirstOrDefault();
+                        if(prompt==null)return;
+                        prompts++;
+                        prompt.BeginCountdown();
+                        prompt.CancelButton.PerformClick();
+                    };
+                    cancel.Start();
+                    DrainUiTask(InvokeTask(form,"RequestGpuChange",1));
+                    cancel.Stop();
+                    Check(prompts==1,"The dropdown did not show exactly one confirmation");
+                    Check(writes==0&&selection.SelectedIndex==0,"Cancel changed the GPU request or left the new mode selected");
+                }
             });
             test("Optional graphical keyboard preview still renders the selected effect",()=>{
                 using(var dialog=new ApplyPreview(new Request{Action="keyboard-animation",Effect="Comet Trail"},"Current lighting")){

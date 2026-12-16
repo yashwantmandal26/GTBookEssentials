@@ -106,10 +106,10 @@ namespace GTBook
         internal Action<int,bool> SynchronizePower=(mode,enabled)=>{EnergySaver.SyncAsync(mode,enabled);};
         private bool HardwareUnavailable { get { return IsDisposed||suspended||exitRequested||closeWhenDone; } }
         private readonly CancellationTokenSource lifetime=new CancellationTokenSource();
-        private ComboBox gpuSelection;
+        private GpuModePicker gpuSelection;
         private Label gpuState;
-        private Button gpuApply;
-        private bool gpuTouched,syncingGpu;
+        private bool gpuChangeInProgress;
+        private int displayedGpuRaw;
         private int detectedPnpGpuMode;
         private bool detectingPnpGpuMode;
         private bool takingControl,readingsFailed;
@@ -442,19 +442,21 @@ namespace GTBook
 				navigation.Add(button);
 				num += 57;
 			}
-            var quoteRail=new BufferedPanel{Dock=DockStyle.Bottom,Height=S(205),BackColor=Color.Transparent};
+            var quoteRail=new BufferedPanel{Dock=DockStyle.Bottom,Height=S(175),BackColor=Color.Transparent};
             var gpuHeader=Label("GPU MODE",8f,true);gpuHeader.ForeColor=Theme.OrangeInk;gpuHeader.SetBounds(S(16),S(18),S(178),S(18));quoteRail.Controls.Add(gpuHeader);
-            gpuTouched=false;
-            gpuSelection=Effect(quoteRail,GpuModes.Names,"",28);
-            gpuSelection.SetBounds(S(16),S(40),S(178),S(32));gpuSelection.DropDownWidth=S(178);gpuSelection.SelectedIndex=-1;
-            gpuSelection.SelectedIndexChanged+=(s,e)=>{if(!syncingGpu)gpuTouched=true;UpdateGpuUi();};
-            gpuApply=Button("Save GPU mode",async delegate{if(gpuSelection.SelectedIndex<0)return;await Run(new Request{Action="gpu",Mode=gpuSelection.SelectedIndex},"gpu-pending");});
-            gpuApply.SetBounds(S(16),S(92),S(178),S(34));gpuApply.Enabled=false;quoteRail.Controls.Add(gpuApply);
-            gpuRestart=Button("Restart now",RestartWindows);gpuRestart.SetBounds(S(16),S(134),S(178),S(32));gpuRestart.Visible=false;quoteRail.Controls.Add(gpuRestart);
-            gpuState=new Label();
+            gpuSelection=new GpuModePicker();
+            gpuSelection.SetBounds(S(16),S(40),S(178),S(34));
+            quoteRail.Controls.Add(gpuSelection);
+            gpuSelection.SelectionChangeCommitted += (s,e) => {
+                int selection = gpuSelection.SelectedIndex;
+                BeginInvoke((Action)(async () => await RequestGpuChange(selection)));
+            };
+            gpuState=Label("",8.5f);gpuState.SetBounds(S(16),S(76),S(178),S(26));quoteRail.Controls.Add(gpuState);
+            gpuRestart=Button("Restart to apply",ConfirmPendingGpuRestart);
+            gpuRestart.SetBounds(S(16),S(105),S(178),S(32));gpuRestart.Visible=false;quoteRail.Controls.Add(gpuRestart);
             var ver=System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
             string appVer="v"+ver.Major+"."+ver.Minor+(ver.Build>0?"."+ver.Build:"");
-            Label label3=Label(appVer,8.5f);label3.SetBounds(S(16),S(176),S(178),S(20));label3.ForeColor=muted;quoteRail.Controls.Add(label3);
+            Label label3=Label(appVer,8.5f);label3.SetBounds(S(16),S(146),S(178),S(20));label3.ForeColor=muted;quoteRail.Controls.Add(label3);
             sidebar.Controls.Add(quoteRail);
             UpdateGpuUi();
 			BufferedPanel panel = new BufferedPanel
@@ -817,7 +819,9 @@ namespace GTBook
             int raw=0;
             bool known=snapshot.ContainsKey("gpu-raw")&&int.TryParse(snapshot["gpu-raw"],out raw)&&raw>=1&&raw<=3;
             if(!known){
-                if(detectedPnpGpuMode>=1&&detectedPnpGpuMode<=3){
+                if(GpuPending.Pending){
+                    raw=GpuPending.Target;known=true;
+                }else if(detectedPnpGpuMode>=1&&detectedPnpGpuMode<=3){
                     raw=detectedPnpGpuMode;known=true;
                     snapshot["gpu-raw"]=raw.ToString();
                     if(!snapshot.ContainsKey("gpu-mode"))snapshot["gpu-mode"]=GpuModes.Name((uint)raw);
@@ -834,12 +838,48 @@ namespace GTBook
                     });
                 }
             }
-            if(known&&!gpuTouched){syncingGpu=true;gpuSelection.SelectedIndex=raw-1;syncingGpu=false;}
             bool supported=!snapshot.ContainsKey("supported")||snapshot["supported"]=="True";
-            if(gpuApply!=null&&!gpuApply.IsDisposed)gpuApply.Enabled=supported&&GpuPending.Ready&&gpuSelection.SelectedIndex>=0;
-            if(bootGpuRaw==0)bootGpuRaw=GpuPending.Pending?GpuPending.Before:(known?raw:(gpuSelection.SelectedIndex>=0?gpuSelection.SelectedIndex+1:1));
-            if(gpuRestart!=null&&!gpuRestart.IsDisposed){
-                gpuRestart.Visible=GpuPending.Pending;
+            if (bootGpuRaw == 0 && GpuPending.Ready)
+                bootGpuRaw = GpuPending.Pending ? GpuPending.Before : known ? raw : 0;
+            displayedGpuRaw = known ? raw : GpuPending.Target;
+            if (!gpuChangeInProgress && !gpuSelection.DroppedDown && gpuSelection.SelectedIndex != displayedGpuRaw - 1)
+                gpuSelection.SelectedIndex = displayedGpuRaw - 1;
+            gpuSelection.Enabled = supported && !HardwareUnavailable && GpuPending.Ready && bootGpuRaw > 0 && !gpuChangeInProgress;
+            bool pending = bootGpuRaw > 0 && displayedGpuRaw > 0 && displayedGpuRaw != bootGpuRaw;
+            gpuState.Text = pending ? "Restart pending" : displayedGpuRaw > 0 ? "" : "Reading GPU mode…";
+            gpuRestart.Visible = pending;
+            gpuRestart.Enabled = supported && !gpuChangeInProgress && !HardwareUnavailable;
+        }
+
+        private async Task RequestGpuChange(int selection) {
+            if (HardwareUnavailable || gpuChangeInProgress || !gpuSelection.Enabled || selection < 0 ||
+                selection >= GpuModes.Names.Length || selection + 1 == displayedGpuRaw) {
+                UpdateGpuUi();
+                return;
+            }
+            gpuChangeInProgress = true;
+            UpdateGpuUi();
+            try {
+                await Run(new Request { Action = "gpu", Mode = selection }, null);
+            } finally {
+                gpuChangeInProgress = false;
+                if (!IsDisposed) UpdateGpuUi();
+            }
+        }
+
+        private void ConfirmPendingGpuRestart() {
+            if (HardwareUnavailable || gpuChangeInProgress || displayedGpuRaw <= 0 || displayedGpuRaw == bootGpuRaw) return;
+            int generation = hardwareGeneration;
+            gpuChangeInProgress = true;
+            try {
+                if (ConfirmGpuRestart(displayedGpuRaw - 1, true) && !HardwareUnavailable && generation == hardwareGeneration)
+                    RestartWindows();
+            } catch (Exception error) {
+                status.Text = error.Message;
+                Store.Log("GPU restart: " + error.Message);
+            } finally {
+                gpuChangeInProgress = false;
+                if (!IsDisposed) UpdateGpuUi();
             }
         }
 		private Label Label(string text, float size = 10f, bool bold = false)
@@ -1039,7 +1079,9 @@ namespace GTBook
 			};
 			foreach (Request request in array3)
 			{
-				using (ApplyPreview applyPreview = new ApplyPreview(request, "No hardware changes during preview"))
+				using (Form applyPreview = request.Action == "gpu"
+                    ? (Form)new GpuRestartDialog(GpuModes.Names[0], request.Mode)
+                    : new ApplyPreview(request, "No hardware changes during preview"))
 				{
 					applyPreview.ShowInTaskbar = false;
 					applyPreview.StartPosition = FormStartPosition.Manual;
@@ -1618,7 +1660,8 @@ namespace GTBook
 		private bool ConfirmPreview(Request request)
 		{
             if(!ConfirmationPolicy.Required(request.Action))return true;
-			string current = ((request.Action == "keyboard"||request.Action=="keyboard-animation") ? keyboardResult : (request.Action.StartsWith("rear") ? rearState.Caption(rear) : ((request.Action == "mode") ? ("Current mode: " + (snapshot.ContainsKey("mode") ? snapshot["mode"] : "not read")) : "Nothing changes until you choose Apply change.")));
+            if (request.Action == "gpu") return ConfirmGpuRestart(request.Mode);
+			string current = ((request.Action == "keyboard"||request.Action=="keyboard-animation") ? keyboardResult : (request.Action.StartsWith("rear") ? rearState.Caption(rear) : "Nothing changes until you choose Apply change."));
 			previewDepth++;
 			try
 			{
@@ -1632,6 +1675,16 @@ namespace GTBook
 				previewDepth--;
 			}
 		}
+
+        private bool ConfirmGpuRestart(int target, bool alreadySaved = false) {
+            previewDepth++;
+            try {
+                using (var dialog = new GpuRestartDialog(GpuModes.Name((uint)bootGpuRaw), target, alreadySaved))
+                    return dialog.ShowDialog(this) == DialogResult.OK;
+            } finally {
+                previewDepth--;
+            }
+        }
 
 		private void InitializeLaptopKeys()
 		{
@@ -4278,7 +4331,7 @@ namespace GTBook
 				await StartKeyboardAnimation(r, fromShortcut);
 				return;
 			}
-			if (!background && !fromShortcut && r.Action != "refresh" && r.Action != "probe" && !ConfirmPreview(r))
+			if ((r.Action == "gpu" || !background && !fromShortcut) && !ConfirmPreview(r))
 			{
 				status.Text = "Kept current settings.";
 				return;
@@ -4419,7 +4472,7 @@ namespace GTBook
                 if(reply.Ok&&(reply.Data.ContainsKey("mode")||reply.Data.ContainsKey("cooling")))TrackPerformanceMode();
                 if(reply.Ok&&r.Action=="gpu"){
                     GpuPending.Save(bootGpuRaw,r.Mode+1);UpdateGpuUi();
-                    using(var prompt=new ApplyPreview(r,"GPU request saved",true))if(prompt.ShowDialog(this)==DialogResult.OK)RestartWindows();
+                    RestartWindows();
                 }
 			}
 			catch (Exception ex)

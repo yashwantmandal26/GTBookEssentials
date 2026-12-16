@@ -230,32 +230,6 @@ namespace GTBook {
                     bar.Width*=values[i];using(var b=Theme.OrangeBorder(bar,true))g.FillRectangle(b,bar);
                 }
                 Draw(g,"Relative tendencies, not measured RPM or power limits",new RectangleF(16*s,Height-28*s,Width-32*s,24*s),8);
-            }else if(r.Action=="gpu"){
-                string target=GpuModes.Names[r.Mode];
-                float cardW=250*s,cardH=74*s,gap=18*s;
-                float startX=(Width-(2*cardW+gap))/2f;
-                for(int i=0;i<2;i++){
-                    var chip=new RectangleF(startX+i*(cardW+gap),24*s,cardW,cardH);
-                    bool active=r.Mode==1||r.Mode==0&&i==0||r.Mode==2&&i==1;
-                    Color cardBg=active?Theme.Tone(Color.FromArgb(255,248,238),Color.FromArgb(28,34,48)):Theme.Tone(Color.FromArgb(246,246,250),Color.FromArgb(19,23,32));
-                    Color cardBorder=active?Theme.OrangeEnd:Theme.Edge;
-                    using(var p=Theme.Round(chip,12*s)){
-                        using(var b=new SolidBrush(cardBg))g.FillPath(b,p);
-                        using(var pen=new Pen(cardBorder,active?1.8f*s:1f*s))g.DrawPath(pen,p);
-                    }
-                    string title=i==0?"NVIDIA dGPU":"Intel iGPU";
-                    string status=active?"ACTIVE":"OFF";
-                    string desc=i==0?(active?"Dedicated GPU · High Performance":"Powered off · Battery saving"):(active?"Display Engine & Media":"Bypassed for direct dGPU");
-                    using(var font=new Font("Segoe UI",11f,FontStyle.Bold))TextRenderer.DrawText(g,title,font,new Rectangle((int)(chip.X+16*s),(int)(chip.Y+12*s),(int)(chip.Width-86*s),(int)(24*s)),active?Theme.Ink:Theme.Muted,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
-                    var badgeRect=new RectangleF(chip.Right-68*s,chip.Y+12*s,54*s,22*s);
-                    using(var bp=Theme.Round(badgeRect,6*s)){
-                        using(var bb=new SolidBrush(active?Color.FromArgb(239,115,36):Theme.Tone(Color.FromArgb(218,220,226),Color.FromArgb(36,42,54))))g.FillPath(bb,bp);
-                    }
-                    using(var bf=new Font("Segoe UI",8.5f,FontStyle.Bold))TextRenderer.DrawText(g,status,bf,Rectangle.Round(badgeRect),active?Color.White:Theme.Muted,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
-                    using(var font=new Font("Segoe UI",9f))TextRenderer.DrawText(g,desc,font,new Rectangle((int)(chip.X+16*s),(int)(chip.Y+40*s),(int)(chip.Width-32*s),(int)(22*s)),Theme.Muted,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
-                }
-                string summary=r.Mode==0?"Direct dGPU mode: Display connects directly to NVIDIA GPU for maximum FPS. Restart required.":r.Mode==1?"Hybrid mode: Dynamic switching between Intel and NVIDIA GPUs. Restart required.":"iGPU mode: NVIDIA GPU stays completely off for maximum battery life. Restart required.";
-                Draw(g,summary,new RectangleF(startX,114*s,Width-2*startX,48*s),9.5f);
             }else {
                 string text=r.Action=="usb"?"USB power while laptop is off: "+(r.Enabled?"ON":"OFF"):r.Action=="startup"?"Start in the system tray at sign-in: "+(r.Enabled?"ON":"OFF"):r.Action=="windows-key"?"Windows key during gaming: "+(r.Enabled?"LOCKED":"NORMAL"):r.Action=="software-fn"?"F1 / F2 brightness + F3 keyboard lighting: "+(r.Enabled?"ON":"OFF"):"Ready to apply";
                 var icon=new RectangleF(24*s,25*s,Width-48*s,70*s);
@@ -282,13 +256,13 @@ namespace GTBook {
         }
     }
     public sealed class ApplyPreview : Form {
-        public ApplyPreview(Request request,string current,bool restart=false){
+        public ApplyPreview(Request request,string current){
             float s=1f;using(var g=Graphics.FromHwnd(IntPtr.Zero)){if(g.DpiX>0)s=g.DpiX/96f;}
             Func<int,int> S=v=>(int)Math.Round(v*s);
-            Text=restart?"Restart to activate GPU mode":"Confirm your change";Font=new Font("Segoe UI",10);BackColor=Theme.Ivory;ForeColor=Theme.Ink;FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;StartPosition=FormStartPosition.CenterParent;AutoScaleMode=AutoScaleMode.None;
+            Text="Confirm your change";Font=new Font("Segoe UI",10);BackColor=Theme.Ivory;ForeColor=Theme.Ink;FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;StartPosition=FormStartPosition.CenterParent;AutoScaleMode=AutoScaleMode.None;
             HandleCreated+=(sender,e)=>Theme.ApplyChrome(this);
             string headline=ConfirmationPolicy.Headline(request);
-            string message=request.Action=="gpu"?GpuModes.Names[request.Mode]+(restart?" request saved. Save your work before restarting.":" selected. The new mode activates after Windows restarts."):request.Action=="startup"?(request.Enabled?"Essentials will start in the tray when you sign in.":"Essentials will no longer start automatically when you sign in."):current;
+            string message=request.Action=="startup"?(request.Enabled?"Essentials will start in the tray when you sign in.":"Essentials will no longer start automatically when you sign in."):current;
             var title=new Label{Text=headline,Font=new Font("Segoe UI",request.Action=="startup"?20:24,FontStyle.Bold),ForeColor=Theme.OrangeInk,BackColor=Color.Transparent,UseMnemonic=false,Location=new Point(S(14),S(8)),Size=new Size(S(538),S(40))};
             var desc=new Label{Text=message,Location=new Point(S(16),S(50)),Size=new Size(S(534),S(58)),ForeColor=Theme.Ink,BackColor=Color.Transparent,Font=new Font("Segoe UI",10f),UseMnemonic=false};
             int titleH=Math.Max(S(40),TextRenderer.MeasureText(title.Text,title.Font,new Size(title.Width,int.MaxValue),TextFormatFlags.WordBreak|TextFormatFlags.TextBoxControl|TextFormatFlags.NoPrefix).Height+S(4));
@@ -299,13 +273,12 @@ namespace GTBook {
             banner.Controls.Add(title);banner.Controls.Add(desc);
             var view=new LivePreview{Selection=()=>request,Target=request.Action=="keyboard"||request.Action=="keyboard-animation"?"keyboard":request.Action.StartsWith("rear")?"rear":"behavior",Location=new Point(S(22),banner.Bottom+S(8)),Size=new Size(S(566),S(186))};Controls.Add(view);
             int buttonY=view.Bottom+S(20);
-            var apply=new RaisedButton{Text=restart?"Restart now":request.Action=="gpu"?"Save GPU request":"Apply change",Location=new Point(S(22),buttonY),Size=new Size(S(210),S(44)),DialogResult=DialogResult.OK,Accent=Theme.OrangeEnd,Primary=true};
+            var apply=new RaisedButton{Text="Apply change",Location=new Point(S(22),buttonY),Size=new Size(S(210),S(44)),DialogResult=DialogResult.OK,Accent=Theme.OrangeEnd,Primary=true};
             apply.Font=new Font("Segoe UI",10.5f,FontStyle.Bold);
-            var cancel=new RaisedButton{Text=restart?"Later":"Keep current",Location=new Point(S(250),buttonY),Size=new Size(S(170),S(44)),DialogResult=DialogResult.Cancel};
+            var cancel=new RaisedButton{Text="Keep current",Location=new Point(S(250),buttonY),Size=new Size(S(170),S(44)),DialogResult=DialogResult.Cancel};
             cancel.Font=new Font("Segoe UI",10.5f);
-            Controls.Add(apply);Controls.Add(cancel);AcceptButton=restart?(IButtonControl)cancel:apply;CancelButton=cancel;
+            Controls.Add(apply);Controls.Add(cancel);AcceptButton=apply;CancelButton=cancel;
             ClientSize=new Size(S(610),Math.Max(S(410),apply.Bottom+S(20)));
-            if(restart)Shown+=(sender,e)=>cancel.Focus();
         }
     }
 }

@@ -5,7 +5,7 @@
 
 A small, offline control center for your Infinix GTBook.
 
-**Version 2.1.15** adds mode controls to **Settings → Performance, cooling & tools** and short hover descriptions for Balanced, Performance, and Turbo in both Settings and Overview.
+**Version 2.1.17** adds a rounded GPU mode selector and menu. Choose a different mode to open the restart confirmation. Cancel keeps the previous GPU request.
 
 Built and maintained by [Yashwant Mandal](https://github.com/yashwantmandal26).
 

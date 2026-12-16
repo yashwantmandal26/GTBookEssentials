@@ -26,6 +26,10 @@ Select any screenshot to view it at full size. The app previews use sample devic
     <td width="50%"><strong>About</strong><br><a href="docs/images/about.png"><img src="docs/images/about.png" width="100%" alt="About tab showing the installed version, developer Yashwant Mandal, and support links"></a></td>
     <td width="50%"><strong>Wide lighting workspace</strong><br><a href="docs/images/lighting-wide.png"><img src="docs/images/lighting-wide.png" width="100%" alt="Keyboard and rear light bar controls side by side"></a></td>
   </tr>
+  <tr>
+    <td width="50%"><strong>GPU mode selector</strong><br><a href="docs/images/gpu-mode-menu.png"><img src="docs/images/gpu-mode-menu.png" width="255" alt="Rounded GPU mode menu with dGPU only, Hybrid and iGPU only"></a></td>
+    <td width="50%"><strong>GPU restart confirmation</strong><br><a href="docs/images/gpu-restart.png"><img src="docs/images/gpu-restart.png" width="100%" alt="GPU restart dialog comparing the current and selected modes with Cancel and Restart buttons"></a></td>
+  </tr>
 </table>
 
 ## Install
@@ -78,7 +82,7 @@ Manage F1–F3 and screenshot interception in **Settings → Laptop shortcut key
 
 ## Device settings and diagnostics
 
-- **GPU mode** — Save an **iGPU only**, **Hybrid**, or **dGPU only** firmware request. Restart Windows to apply it. The app marks the request pending until reboot.
+- **GPU mode** — Choose **iGPU only**, **Hybrid**, or **dGPU only** from the sidebar. Select **Restart** to start the progress bar. **Cancel** keeps the current request. Essentials verifies the new firmware request before restarting Windows.
 - **USB charging while off** — Choose the firmware charging setting in **Settings → Performance, cooling & tools**. If a device still receives power after shutdown, check the affected port after a full shutdown. [USB shutdown guide](docs/USB_SHUTDOWN.md)
 - **Device & help** — Review battery health, firmware, CPU, memory, graphics, and storage. Use **Save diagnostics** to export a local report, or open **App guide** to search for a control or shortcut.
 - **About** — See the installed version, meet the developer, or open the issue tracker from **Device & help → About**.

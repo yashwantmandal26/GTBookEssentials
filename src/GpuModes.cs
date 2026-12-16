@@ -7,6 +7,14 @@ namespace GTBook {
     public static class GpuModes {
         // OEM BYDWmi2.SetGPUMode writes these exact values to EC register C0.
         public static readonly string[] Names={"dGPU only","Hybrid","iGPU only"};
+        internal static string Describe(int selection) {
+            switch (selection) {
+                case 0: return "Routes the display directly through the NVIDIA GPU.";
+                case 1: return "Lets Windows use Intel graphics and switch to NVIDIA graphics when needed.";
+                case 2: return "Uses the integrated Intel graphics for the display.";
+                default: throw new ArgumentOutOfRangeException("selection");
+            }
+        }
         public static int Raw(int selection){if(selection<0||selection>2)throw new ArgumentException("Choose a supported GPU mode.");return selection+1;}
         public static string Name(uint raw){return raw>=1&&raw<=3?Names[raw-1]:"Unknown ("+raw+")";}
         public static int DetectPnpMode(){

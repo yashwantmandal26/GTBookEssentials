@@ -4,22 +4,27 @@
   <h1>GTBOOK Essentials</h1>
   <p>An offline Windows control center for the Infinix GTBook.</p>
   <p><a href="https://github.com/yashwantmandal26/GTBookEssentials/releases/latest"><strong>Download the latest installer</strong></a> · <a href="https://github.com/yashwantmandal26/GTBookEssentials/issues">Report an issue</a></p>
+  <p>Built and maintained by <a href="https://github.com/yashwantmandal26">Yashwant Mandal</a>.</p>
 </div>
 
 Manage performance, cooling, RGB lighting, and device settings from a single app. Essentials can stay in the Windows tray to keep shortcuts and software lighting available while the main window is closed.
 
 ## Screenshots
 
-Select any screenshot to view it at full size.
+Select any screenshot to view it at full size. The app previews use sample device readings.
 
 <table>
   <tr>
-    <td width="50%"><strong>Overview</strong><br><a href="docs/images/overview.png"><img src="docs/images/overview.png" width="100%" alt="Overview showing performance modes, cooling controls, and live system readings"></a></td>
-    <td width="50%"><strong>Keyboard lighting</strong><br><a href="docs/images/lighting.png"><img src="docs/images/lighting.png" width="100%" alt="Keyboard lighting page with Screen Sync Full selected and a four-zone preview"></a></td>
+    <td width="50%"><strong>Keyboard lighting</strong><br><a href="docs/images/lighting.png"><img src="docs/images/lighting.png" width="100%" alt="Keyboard lighting showing Screen Sync Zones and Keep keyboard awake enabled"></a></td>
+    <td width="50%"><strong>Overview</strong><br><a href="docs/images/overview.png"><img src="docs/images/overview.png" width="100%" alt="Overview showing performance modes, cooling controls, and sample system readings"></a></td>
   </tr>
   <tr>
     <td width="50%"><strong>Settings</strong><br><a href="docs/images/settings.png"><img src="docs/images/settings.png" width="100%" alt="Settings for startup, laptop shortcuts, cooling, USB charging, and updates"></a></td>
     <td width="50%"><strong>Device &amp; help</strong><br><a href="docs/images/device.png"><img src="docs/images/device.png" width="100%" alt="Device information page with battery health, device hardware, and firmware details"></a></td>
+  </tr>
+  <tr>
+    <td width="50%"><strong>About</strong><br><a href="docs/images/about.png"><img src="docs/images/about.png" width="100%" alt="About tab showing the installed version, developer Yashwant Mandal, and support links"></a></td>
+    <td width="50%"><strong>Wide lighting workspace</strong><br><a href="docs/images/lighting-wide.png"><img src="docs/images/lighting-wide.png" width="100%" alt="Keyboard and rear light bar controls side by side"></a></td>
   </tr>
 </table>
 
@@ -76,6 +81,7 @@ Manage F1–F3 and screenshot interception in **Settings → Laptop shortcut key
 - **GPU mode** — Save an **iGPU only**, **Hybrid**, or **dGPU only** firmware request. Restart Windows to apply it. The app marks the request pending until reboot.
 - **USB charging while off** — Choose the firmware charging setting in **Settings → Cooling, USB & tools**. If a device still receives power after shutdown, check the affected port after a full shutdown. [USB shutdown guide](docs/USB_SHUTDOWN.md)
 - **Device & help** — Review battery health, firmware, CPU, memory, graphics, and storage. Use **Save diagnostics** to export a local report, or open **App guide** to search for a control or shortcut.
+- **About** — See the installed version, meet the developer, or open the issue tracker from **Device & help → About**.
 
 ## Hardware support
 

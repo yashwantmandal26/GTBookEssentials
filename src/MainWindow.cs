@@ -55,10 +55,11 @@ namespace GTBook
 		private readonly TextBox details = new TextBox();
         private DeviceSpecView specView;
         private BufferedPanel deviceHelpTabs,deviceHelpActions;
-        private SoftPanel deviceInfoCard,appGuideCard;
-        private RaisedButton deviceInfoTab,appGuideTab;
+        private SoftPanel deviceInfoCard,appGuideCard,aboutCard;
+        private RaisedButton deviceInfoTab,appGuideTab,aboutTab;
         internal AppGuideView appGuideView;
-        internal bool deviceHelpShowGuide;
+        private enum DeviceHelpTab { DeviceInformation, AppGuide, About }
+        private DeviceHelpTab selectedDeviceHelpTab;
         private string deviceReport="";
         private bool loadingDeviceInfo;
         private DateTime deviceInfoUpdated=DateTime.MinValue;
@@ -982,10 +983,13 @@ namespace GTBook
 			base.Location = new Point(-32000, -32000);
 			Show();
 			Application.DoEvents();
-			int[] array = new int[] { 1920, 1080, 860, 760 };
+            keyboard.Effect = DisplayColourSync.Zones;
+            keyboard.KeepAwake = true;
+			int[] array = new int[] { 1920, 1350, 1080, 860, 760 };
 			foreach (int num in array)
 			{
-				base.ClientSize = new Size(num, num==1920?1080:(num==760?560:800));
+                int height = num == 1920 ? 1080 : num == 1350 ? 1000 : num == 760 ? 560 : 800;
+				base.ClientSize = new Size(num, height);
 				string[] array2 = new string[4] { "Overview", "Lighting", "Settings", "Device & help" };
 				foreach (string text in array2)
 				{
@@ -999,6 +1003,13 @@ namespace GTBook
 						bitmap.Save(Path.Combine(directory, num + "-" + text.Replace(" & ", "-") + ".png"));
 					}
 				}
+                SelectDeviceHelpTab(DeviceHelpTab.About);
+                Application.DoEvents();
+                using (var image = new Bitmap(Width, Height)) {
+                    DrawToBitmap(image, new Rectangle(0, 0, Width, Height));
+                    image.Save(Path.Combine(directory, num + "-About.png"));
+                }
+                SelectDeviceHelpTab(DeviceHelpTab.DeviceInformation);
 			}
 			Request[] array3 = new Request[6]
 			{
@@ -1083,7 +1094,7 @@ namespace GTBook
                 using(var image=new Bitmap(fullKeyboard.Width,fullKeyboard.Height)){fullKeyboard.DrawToBitmap(image,new Rectangle(0,0,image.Width,image.Height));image.Save(Path.Combine(directory,"Effect-"+effect.Replace(" ","-")+".png"));}
             }
             foreach(int width in new[]{760,1080}){
-                ClientSize=new Size(width,width==760?560:800);ShowPage("Device & help");SelectDeviceHelpTab(true);
+                ClientSize=new Size(width,width==760?560:800);ShowPage("Device & help");SelectDeviceHelpTab(DeviceHelpTab.AppGuide);
                 foreach(string category in new[]{"Start here","Shortcuts","Modes & fans","Lighting","Settings & tools","Troubleshooting"}){
                     appGuideView.SelectCategory(category);FitCards();PerformLayout();page.PerformLayout();Application.DoEvents();
                     string name="Guide-"+width+"-"+category.Replace(" & ","-").Replace(" ","-");
@@ -1139,7 +1150,7 @@ namespace GTBook
                 foreach(float theme in new[]{0f,1f}){
                     var previous=Theme.Palette;Theme.SetDepth(theme);Theme.Apply(new Control[]{this},previous);
                     foreach(int width in new[]{760,1080,1920}){
-                        ClientSize=new Size(width,width==760?560:800);ShowPage("Device & help");SelectDeviceHelpTab(true);
+                        ClientSize=new Size(width,width==760?560:800);ShowPage("Device & help");SelectDeviceHelpTab(DeviceHelpTab.AppGuide);
                         if(deviceInfoCard.Visible||deviceHelpActions.Visible||!appGuideCard.Visible||!appGuideTab.Selected)throw new Exception("Guide tab did not isolate the guide content.");
                         foreach(string category in AppGuide.Categories){
                             appGuideView.SelectCategory(category);FitCards();PerformLayout();page.PerformLayout();Application.DoEvents();
@@ -1150,7 +1161,15 @@ namespace GTBook
                         appGuideView.SearchBox.Text="F3";var remembered=appGuideView;
                         ShowPage("Lighting");ShowPage("Device & help");
                         if(appGuideView!=remembered||appGuideView.SearchBox.Text!="F3"||!appGuideCard.Visible)throw new Exception("Guide navigation lost its search or cached view.");
-                        appGuideView.SearchBox.Clear();SelectDeviceHelpTab(false);FitCards();
+                        SelectDeviceHelpTab(DeviceHelpTab.About);
+                        PerformLayout();page.PerformLayout();Application.DoEvents();
+                        if(deviceInfoCard.Visible||deviceHelpActions.Visible||appGuideCard.Visible||!aboutCard.Visible||!aboutTab.Selected)
+                            throw new Exception("About tab did not isolate the developer information.");
+                        CheckRecursiveFit(deviceHelpTabs,"Help tabs",width);
+                        CheckRecursiveFit(aboutCard,"About",width);
+                        SelectDeviceHelpTab(DeviceHelpTab.AppGuide);
+                        if(appGuideView.SearchBox.Text!="F3")throw new Exception("About navigation lost the guide search.");
+                        appGuideView.SearchBox.Clear();SelectDeviceHelpTab(DeviceHelpTab.DeviceInformation);FitCards();
                         if(!deviceInfoCard.Visible||!deviceHelpActions.Visible||appGuideCard.Visible)throw new Exception("Device information did not return.");
                     }
                 }
@@ -1453,7 +1472,7 @@ namespace GTBook
 			SetPreviewAnimation(page, base.Visible && !resizingWindow);
             UpdateUiPolling();
             if(RearCardVisible)TriggerImmediateRefreshIfVisible();
-            if(title=="Device & help"&&!preview&&!deviceHelpShowGuide)BeginInvoke((Action)async delegate{await LoadDeviceInfo();});
+            if(title=="Device & help"&&!preview&&selectedDeviceHelpTab==DeviceHelpTab.DeviceInformation)BeginInvoke((Action)async delegate{await LoadDeviceInfo();});
             if(title=="Settings"){RefreshUpdateUi();if(!preview)BeginInvoke((Action)async delegate{await CheckForUpdatesAsync(false);});}
             if(!preview&&(title=="Overview"||title=="Settings")&&Visible&&!busy&&!takingControl&&IsHandleCreated)BeginInvoke((Action)async delegate{if(!IsDisposed&&!busy)await Run(new Request{Action="refresh"},null,true);});
 		}
@@ -1877,7 +1896,7 @@ namespace GTBook
 			}
 			if (title == "Lighting") { lightingTabs = null; keyboardTabBtn = null; rearTabBtn = null; keyboardCardRef = null; rearCardRef = null; }
 			if (title == "Settings") { settingsTabs = null; settingsTabPrimaryBtn = null; settingsTabSecondaryBtn = null; settingsPrefCard = null; settingsPowerCard = null; settingsKeysCard = null; updateCardRef = null; }
-            if(title=="Device & help"){deviceHelpTabs=null;deviceHelpActions=null;deviceInfoCard=null;appGuideCard=null;appGuideView=null;deviceInfoTab=appGuideTab=null;}
+            if(title=="Device & help"){deviceHelpTabs=null;deviceHelpActions=null;deviceInfoCard=appGuideCard=aboutCard=null;appGuideView=null;deviceInfoTab=appGuideTab=aboutTab=null;}
 		}
 
 		private void ClearCachedPages(bool disposing = false)
@@ -1909,7 +1928,7 @@ namespace GTBook
             cardReflows.Clear();
 			lightingTabs = null; keyboardTabBtn = null; rearTabBtn = null; keyboardCardRef = null; rearCardRef = null;
 			settingsTabs = null; settingsTabPrimaryBtn = null; settingsTabSecondaryBtn = null; settingsPrefCard = null; settingsPowerCard = null; settingsKeysCard = null; updateCardRef = null;
-            deviceHelpTabs=null;deviceHelpActions=null;deviceInfoCard=null;appGuideCard=null;appGuideView=null;deviceInfoTab=appGuideTab=null;
+            deviceHelpTabs=null;deviceHelpActions=null;deviceInfoCard=appGuideCard=aboutCard=null;appGuideView=null;deviceInfoTab=appGuideTab=aboutTab=null;
 			if (disposing)
 			{
 				foreach (Control control in new Control[] { modeValue, cpuValue, batteryValue, coolingValue, details, extra, modeTile, cpuTile, batteryTile, gpuTile, cpuFanTile, gpuFanTile, memoryTile, diskTile, readingsPill, coolingPill, healthSyncPill, updateStatusPill, specView })
@@ -3577,26 +3596,35 @@ namespace GTBook
 			}
 		}
 
-        internal void SelectDeviceHelpTab(bool guide){
-            deviceHelpShowGuide=guide;
-            if(deviceInfoCard==null||appGuideCard==null)return;
-            deviceInfoCard.Visible=deviceHelpActions.Visible=!guide;appGuideCard.Visible=guide;
-            deviceInfoTab.Selected=!guide;appGuideTab.Selected=guide;
-            if(guide)appGuideView.ReflowContent();
-            FitCards();page.AutoScrollPosition=Point.Empty;
-            if(!guide&&!preview&&IsHandleCreated){var pending=LoadDeviceInfo();}
+        private void SelectDeviceHelpTab(DeviceHelpTab tab) {
+            selectedDeviceHelpTab = tab;
+            bool showDevice = tab == DeviceHelpTab.DeviceInformation;
+            bool showGuide = tab == DeviceHelpTab.AppGuide;
+            bool showAbout = tab == DeviceHelpTab.About;
+            deviceInfoCard.Visible = deviceHelpActions.Visible = deviceInfoTab.Selected = showDevice;
+            appGuideCard.Visible = appGuideTab.Selected = showGuide;
+            aboutCard.Visible = aboutTab.Selected = showAbout;
+            if (showGuide) appGuideView.ReflowContent();
+            FitCards();
+            page.AutoScrollPosition = Point.Empty;
+            if (showDevice && !preview && IsHandleCreated) { var pending = LoadDeviceInfo(); }
         }
 
 		private void Diagnostics()
 		{
             deviceHelpTabs=new BufferedPanel{Height=S(42),Width=S(640)};
-            deviceInfoTab=(RaisedButton)Button("Device information",()=>SelectDeviceHelpTab(false));
-            appGuideTab=(RaisedButton)Button("App guide",()=>SelectDeviceHelpTab(true));
-            deviceInfoTab.AccessibleName="Device information tab";appGuideTab.AccessibleName="App guide tab";
-            deviceHelpTabs.Controls.Add(deviceInfoTab);deviceHelpTabs.Controls.Add(appGuideTab);
+            deviceInfoTab=(RaisedButton)Button("Device information",()=>SelectDeviceHelpTab(DeviceHelpTab.DeviceInformation));
+            appGuideTab=(RaisedButton)Button("App guide",()=>SelectDeviceHelpTab(DeviceHelpTab.AppGuide));
+            aboutTab=(RaisedButton)Button("About",()=>SelectDeviceHelpTab(DeviceHelpTab.About));
+            deviceInfoTab.AccessibleName="Device information tab";appGuideTab.AccessibleName="App guide tab";aboutTab.AccessibleName="About tab";
+            deviceHelpTabs.Controls.AddRange(new Control[] { deviceInfoTab, appGuideTab, aboutTab });
             RegisterCardReflow(deviceHelpTabs,()=>{
-                int gap=S(10),w=(deviceHelpTabs.ClientSize.Width-gap)/2;
-                deviceInfoTab.SetBounds(0,0,w,S(36));appGuideTab.SetBounds(w+gap,0,w,S(36));
+                int gap = S(10), availableWidth = deviceHelpTabs.ClientSize.Width - 2 * gap;
+                int deviceWidth = availableWidth * 2 / 5;
+                int guideWidth = availableWidth * 3 / 10;
+                deviceInfoTab.SetBounds(0, 0, deviceWidth, S(36));
+                appGuideTab.SetBounds(deviceInfoTab.Right + gap, 0, guideWidth, S(36));
+                aboutTab.SetBounds(appGuideTab.Right + gap, 0, availableWidth - deviceWidth - guideWidth, S(36));
             });
             page.Controls.Add(deviceHelpTabs);
 			SoftPanel softPanel = Card("Your GTBook, in detail", "Device, Windows, processor, memory, graphics, display, storage and battery.", 535);
@@ -3703,8 +3731,40 @@ namespace GTBook
             appGuideView.ContentHeightChanged=()=>{layoutGuide();if(!fittingCards&&!page.IsDisposed)page.PerformLayout();};
             appGuideView.NavigationChanged=()=>{if(!page.IsDisposed)page.AutoScrollPosition=Point.Empty;};
             RegisterCardReflow(appGuideCard,layoutGuide);layoutGuide();
-            SelectDeviceHelpTab(deviceHelpShowGuide);
+            BuildAboutCard();
+            SelectDeviceHelpTab(selectedDeviceHelpTab);
 		}
+
+        private void BuildAboutCard() {
+            string version = AppUpdater.FormatVersion(AppUpdater.CurrentVersion);
+            var card = Card(AppIdentity.Name + " " + version, "Built and maintained by " + AppIdentity.Developer, 220);
+            aboutCard = card;
+            var credit = card.Controls.OfType<Label>().Last();
+            var bio = Label(
+                "I build Windows utilities, Android apps, and applied AI projects. I started GTBOOK Essentials because my Infinix GTBook’s keyboard backlight kept turning off while I was using the laptop. What began as a way to keep the keyboard lit grew into an offline control center for lighting, cooling, performance, and hardware monitoring.", 10f);
+            var projects = Label(
+                "I also built AllRounderPlayer, an Android media player, and WebsiteOrganiser, a dashboard for organizing websites.", 10f);
+            var github = Button("Developer on GitHub", () => OpenAboutLink(AppIdentity.DeveloperUrl));
+            var issues = Button("Report an issue", () => OpenAboutLink(AppIdentity.IssuesUrl));
+            card.Controls.AddRange(new Control[] { bio, projects, github, issues });
+            RegisterCardReflow(card, () => {
+                ReflowCardHeader(card, credit);
+                int width = Math.Max(S(80), card.ClientSize.Width - S(44));
+                bio.SetBounds(S(22), credit.Bottom + S(12), width, MeasureLabelHeight(bio, width));
+                projects.SetBounds(S(22), bio.Bottom + S(8), width, MeasureLabelHeight(projects, width));
+                github.SetBounds(S(22), projects.Bottom + S(12), Math.Min(width, S(190)), S(36));
+                int issueWidth = Math.Min(width, S(145));
+                bool linksFit = github.Width + S(10) + issueWidth <= width;
+                issues.SetBounds(linksFit ? github.Right + S(10) : github.Left,
+                    linksFit ? github.Top : github.Bottom + S(8), issueWidth, S(36));
+                card.Height = issues.Bottom + S(20);
+            });
+        }
+
+        private void OpenAboutLink(string url) {
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+            catch (Exception ex) { status.Text = ex.Message; }
+        }
 
         private string ConnectionReport(){return string.Join("\r\n",snapshot.Select(kv=>kv.Key+": "+(string.IsNullOrEmpty(kv.Value)?"None":kv.Value)));}
         private async Task LoadDeviceInfo(bool force=false){

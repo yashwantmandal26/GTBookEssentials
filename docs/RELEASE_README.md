@@ -5,7 +5,9 @@
 
 A small, offline control center for your Infinix GTBook.
 
-**Version 2.1.11** adds automatic rear-light power status, live edits while the bar is on, and improved screen-synced keyboard colours. [Rear lighting details](docs/REAR_LIGHTING.md#shutdown-sign-in-and-resume)
+**Version 2.1.12** adds an About tab under **Device & help**, with the installed version and links to the developer and issue tracker.
+
+Built and maintained by [Yashwant Mandal](https://github.com/yashwantmandal26).
 
 **[Published downloads](https://github.com/yashwantmandal26/GTBookEssentials/releases)** · [Report an issue](https://github.com/yashwantmandal26/GTBookEssentials/issues)
 </div>

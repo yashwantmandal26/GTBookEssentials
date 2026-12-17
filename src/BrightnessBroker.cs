@@ -19,7 +19,7 @@ namespace GTBook {
         Reply Exchange(string command){lock(gate){
             if(disposed)return Reply.Fail("Brightness helper is closing.");
             try{
-                if(process==null||process.HasExited){Stop();process=Process.Start(new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName,"--brightness-worker"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true});}
+                if(process==null||process.HasExited){Stop();process=AppResourceMeter.Track(Process.Start(new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName,"--brightness-worker"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true}));}
                 process.StandardInput.WriteLine(command);process.StandardInput.Flush();
                 var read=process.StandardOutput.ReadLineAsync();if(!read.Wait(8000)){Stop();return Reply.Fail("Brightness helper timed out. Read back the display brightness before retrying.");}
                 string json=read.Result;if(string.IsNullOrEmpty(json))throw new IOException("Brightness helper exited before replying.");

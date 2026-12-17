@@ -23,6 +23,16 @@ namespace GTBook {
         public int Brightness = 65;
         public int KeyboardOnBrightness;
         public int Speed = 4;
+        public int SyncFadeMs = 350;
+        public string SyncDisplay = "";
+
+        internal Request LightingOutput(bool dim) {
+            if (!dim || (Action != "keyboard" && Action != "keyboard-animation" && Action != "rear" && Action != "rear-music")) return this;
+            var output = (Request)MemberwiseClone();
+            output.Brightness = (Brightness + 1) / 2;
+            if (RearSecondBrightness.HasValue) output.RearSecondBrightness = (RearSecondBrightness.Value + 1) / 2;
+            return output;
+        }
         public int Direction;
         public bool Enabled;
         // Nullable keeps older rear.json files backward compatible. When set,
@@ -51,6 +61,8 @@ namespace GTBook {
         }
         public static void Validate(Request r) {
             if (r == null) throw new ArgumentException("Missing request.");
+            if (r.SyncDisplay == null || r.SyncDisplay.Length > 128 || r.SyncDisplay.Any(char.IsControl)) throw new ArgumentException("Invalid Screen Sync display.");
+            if (r.SyncFadeMs < 100 || r.SyncFadeMs > 1000) throw new ArgumentException("Invalid Screen Sync fade time.");
             if(r.Direction<0||r.Direction>1)throw new ArgumentException("Invalid animation direction.");
             Guid session;if(!string.IsNullOrEmpty(r.KeyboardSession)&&!Guid.TryParseExact(r.KeyboardSession,"N",out session))throw new ArgumentException("Invalid keyboard session.");
             if (!new[] { "probe", "device-info", "refresh", "mode", "auto", "fan", "usb", "gpu", "keyboard", "keyboard-animation", "rear", "rear-off", "rear-music", "screen-brightness", "lighting-power" }.Contains(r.Action)) throw new ArgumentException("Unknown command.");
@@ -364,7 +376,7 @@ namespace GTBook {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
             };
-            using (var process = Process.Start(start)) {
+            using (var process = AppResourceMeter.Track(Process.Start(start))) {
                 var output = process.StandardOutput.ReadToEndAsync(); var errors = process.StandardError.ReadToEndAsync();
                 bool exited;
                 if(stop==null)exited=process.WaitForExit(timeout);

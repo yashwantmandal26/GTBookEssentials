@@ -13,7 +13,7 @@ using Microsoft.Win32;
 
 namespace GTBook
 {
-	public sealed class MainWindow : Form
+	public sealed partial class MainWindow : Form
 	{
 		private Color ink {get{return Theme.Ink;}}
 
@@ -77,9 +77,9 @@ namespace GTBook
         private Label updateSummaryLabel, updateDetailsLabel;
         private Panel updateCardRef;
 
-		private readonly Request keyboard;
+		private Request keyboard;
 
-		private readonly Request rear;
+		private Request rear;
 
 		private readonly System.Windows.Forms.Timer clock = new System.Windows.Forms.Timer();
 
@@ -356,6 +356,7 @@ namespace GTBook
             Disposed += (s, e) => modeTooltips.Dispose();
             keyboard = preview ? new Request() : Store.Load("keyboard");
             rear = preview ? new Request() : Store.Load("rear");
+            InitializeLightingPower();
             rearEditTimer.Tick+=async (s,e)=>{
                 if(busy||rearBusy)return;
                 rearEditTimer.Stop();
@@ -368,11 +369,14 @@ namespace GTBook
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
             DoubleBuffered = true;
             var initialPalette=Theme.Palette;
-            if(!preview)Theme.SetDepth(Store.Flag("dark-theme")?1:0);
+            followWindowsTheme = !preview && Store.Flag("follow-windows-theme");
+            if (!preview) Theme.SetDepth((followWindowsTheme ? WindowsUsesDarkTheme() : Store.Flag("dark-theme")) ? 1 : 0);
             themeMotion=new ThemeMotion(()=>Application.OpenForms.Cast<Form>().Cast<Control>().Concat(new Control[]{this}).Concat(cachedPages.Values.SelectMany(controls=>controls)).ToArray());
             Disposed+=(s,e)=>themeMotion.Dispose();
+            if (!preview) WatchWindowsTheme();
             HandleCreated+=(s,e)=>{Theme.ApplyChrome(this);ApplyWindowIcons();};
-            keyboardCommands=new LatestCommandPump<Request>(r=>Run(r,"keyboard",false,!string.IsNullOrEmpty(r.Feedback)));
+            keyboardCommands=new LatestCommandPump<Request>(r=>keyboardStopping ? Task.FromResult(0) : Run(r,"keyboard",false,!string.IsNullOrEmpty(r.Feedback)));
+            InitializeKeyboardCycle();
             if(!preview){try{string preference=Path.Combine(Store.DirectoryPath,"mode-sounds.txt");bool enabled;if(File.Exists(preference)&&bool.TryParse(File.ReadAllText(preference),out enabled))modeSounds=enabled;}catch{}}
             autoEnergySaver=preview||Store.Flag("auto-energy-saver",true);
             rearResumeMusic=preview||Store.Flag("rear-resume-music",false);
@@ -422,6 +426,11 @@ namespace GTBook
 			int num = 147;
             var themeSwitch=new ThemeSwitch{Location=new Point(S(16),S(101)),Size=new Size(S(178),S(38)),Font=new Font("Segoe UI",9f)};
             themeSwitch.Click+=async (s,e)=>{
+                if (followWindowsTheme) {
+                    followWindowsTheme = false;
+                    if (followThemeBox != null && !followThemeBox.IsDisposed) followThemeBox.Checked = false;
+                    if (!preview) try { Store.SaveFlag("follow-windows-theme", false); } catch (Exception error) { Store.Log(error.Message); }
+                }
                 themeMotion.Toggle();themeSwitch.AccessibleDescription=themeMotion.DarkTarget?"Dark theme selected. Click to switch to light.":"Light theme selected. Click to switch to dark.";
                 if(!preview)try{bool dark=themeMotion.DarkTarget;themePreferenceSave=themePreferenceSave.ContinueWith(_=>Store.SaveFlag("dark-theme",dark),TaskScheduler.Default);await themePreferenceSave;}catch(Exception error){Store.Log(error.Message);}
             };
@@ -657,9 +666,9 @@ namespace GTBook
 			clock.Tick += async delegate
 			{
 				mainWindow.UpdateBattery();
-				if (!mainWindow.preview && ReadingRefresh.ShouldPoll(mainWindow.Visible,mainWindow.WindowState==FormWindowState.Minimized,mainWindow.selectedPage=="Overview"||mainWindow.RearCardVisible,mainWindow.busy||mainWindow.takingControl))
+				if (!mainWindow.preview && ReadingRefresh.ShouldPoll(mainWindow.Visible,mainWindow.WindowState==FormWindowState.Minimized,mainWindow.selectedPage=="Overview"||mainWindow.RearCardVisible||mainWindow.DashboardOpen,mainWindow.busy||mainWindow.takingControl))
 				{
-                    if(mainWindow.RearCardVisible)await mainWindow.RefreshRearPower();
+                    if(mainWindow.RearCardVisible && !mainWindow.DashboardOpen)await mainWindow.RefreshRearPower();
                     else await mainWindow.Run(new Request{Action="refresh"},null,true);
 				}
 			};
@@ -701,7 +710,7 @@ namespace GTBook
             }
             if(preview)return;
             clock.Interval=interval;
-            if(!HardwareUnavailable&&Visible&&WindowState!=FormWindowState.Minimized&&(selectedPage=="Overview"||RearCardVisible))clock.Start();else clock.Stop();
+            if(!HardwareUnavailable&&Visible&&WindowState!=FormWindowState.Minimized&&(selectedPage=="Overview"||RearCardVisible||DashboardOpen))clock.Start();else clock.Stop();
         }
         private async Task CloseOfficialOnOpen(){
             if(preview||takingControl||IsDisposed)return;takingControl=true;
@@ -802,6 +811,7 @@ namespace GTBook
                     if(snapshot.ContainsKey("supported")&&snapshot["supported"]=="False")return;
                     if(hardwareReady){
                         RuntimeMetrics.Record("hardware_ready");
+                        if (batteryLightingEnabled && keyboardTask == null) await RestoreNativeBrightness();
                         if(keyboardTask==null&&ExtraEffects.Contains(keyboard.Effect)&&keyboard.Brightness>0&&Store.Flag("resume-extra",keyboard.Action=="keyboard-animation"))await StartKeyboardAnimation(Copy(keyboard,"keyboard-animation"),true,true);
                         if(HardwareUnavailable||generation!=hardwareGeneration)return;
                         if(restore!=null&&CanRestoreRear(generation,revision)){
@@ -929,15 +939,7 @@ namespace GTBook
                     page.FlowDirection=wide?FlowDirection.LeftToRight:FlowDirection.TopDown;
                     page.WrapContents=wide;
                     if(lightingTabs!=null&&!lightingTabs.IsDisposed){
-                        lightingTabs.Visible=!wide;
-                        if(!wide){
-                            int tabW=Math.Max(S(320),Math.Min(available,(int)(1100*s)));
-                            lightingTabs.Width=tabW;lightingTabs.Height=S(36);lightingTabs.Margin=new Padding(0,0,0,S(8));
-                            int bw=Math.Min(S(220),Math.Max(S(110),(tabW-S(10))/2));
-                            if(keyboardTabBtn!=null&&!keyboardTabBtn.IsDisposed){keyboardTabBtn.SetBounds(0,0,bw,S(34));keyboardTabBtn.Selected=!lightingShowRear;}
-                            if(rearTabBtn!=null&&!rearTabBtn.IsDisposed){rearTabBtn.SetBounds(bw+S(10),0,bw,S(34));rearTabBtn.Selected=lightingShowRear;}
-                        }
-                        page.SetFlowBreak(lightingTabs,false);
+                        LayoutLightingTools(available,wide);
                     }
                     if(wide){
                         int colW=(available-gap)/2;
@@ -1480,7 +1482,7 @@ namespace GTBook
 				obj2 = "The useful little switches for your everyday setup.";
 				break;
 			case "Lighting":
-				obj2 = "Pick a colour. Set the mood. Apply when you’re ready.";
+				obj2 = "Customise your keyboard and rear light bar.";
 				break;
 			case "Overview":
 				obj2 = "The everyday essentials, in one quiet corner.";
@@ -1512,7 +1514,9 @@ namespace GTBook
 					Overview();
 					break;
 				case "Lighting":
-					Lighting();
+                    syncingKeyboardChoice = true;
+                    try { Lighting(); }
+                    finally { syncingKeyboardChoice = false; }
 					break;
 				case "Settings":
 					SettingsPage();
@@ -1813,6 +1817,7 @@ namespace GTBook
 				}
 				string[] array = (ExtraEffects.Contains(keyboard.Effect) ? ExtraEffects.Names : new string[7] { "Static", "Breathing", "Wave", "Clock", "Rainbow", "Flow", "Four zones" });
 				keyboard.Effect = array[(Array.IndexOf(array, keyboard.Effect) + 1) % array.Length];
+                KeyboardEffectSelected();
 			}
 			keyboardPending++;
 			try
@@ -1883,15 +1888,16 @@ namespace GTBook
         }
 
 		private Task QueueKeyboard(Request request){
+            if(keyboardStopping)return Task.FromResult(0);
             if(request.Brightness>0)keyboard.KeyboardOnBrightness=request.KeyboardOnBrightness=request.Brightness;
             request.FeedbackSequence=++keyboardFeedbackSequence;
-            if(!DisplayColourSync.Contains(request.Effect))shortcutToast.Notify(FeedbackNotice.Pending(request));
-            return keyboardCommands.Submit(request);
+            if(request.Feedback!=CycleFeedback&&!DisplayColourSync.Contains(request.Effect))shortcutToast.Notify(FeedbackNotice.Pending(request));
+            return keyboardCommandBatch=keyboardCommands.Submit(request);
         }
-        private async void QueueKeyboardInstant(){
+        private async void QueueKeyboardInstant(string feedback=""){
             if(syncingKeyboardChoice||preview||IsDisposed)return;
             keyboardPending++;
-            try{await QueueKeyboard(Copy(keyboard,"keyboard"));}
+            try{var request=Copy(keyboard,"keyboard");request.Feedback=feedback;await QueueKeyboard(request);}
             catch(Exception error){status.Text=error.Message;Store.Log(error.ToString());}
             finally{keyboardPending--;if(keyboardPending==0&&!IsDisposed)SyncKeyboardEditor();}
         }
@@ -2331,6 +2337,7 @@ namespace GTBook
 			keyboardTabBtn.Navigation = false; rearTabBtn.Navigation = false;
 			lightingTabs.Controls.Add(keyboardTabBtn);
 			lightingTabs.Controls.Add(rearTabBtn);
+            AddLightingTools();
 			page.Controls.Add(lightingTabs);
 
 			SoftPanel softPanel = Card("A glow for your keyboard", "Choose an effect or colour; the keyboard updates immediately.", 526);
@@ -2365,8 +2372,6 @@ namespace GTBook
 			tableLayoutPanel2.Controls.Add(panel4, 1, 0);
 			RaisedButton officialTab = (RaisedButton)Button("Official · 7 effects", delegate
 			{
-				keyboard.Effect = kbEffect.Text;
-				keyboardChoiceChanged();
                 kbEffect.Focus();kbEffect.DroppedDown=true;
 			});
 			officialTab.Dock = DockStyle.Top;
@@ -2374,8 +2379,6 @@ namespace GTBook
 			panel2.Controls.Add(officialTab);
 			RaisedButton extraTab = (RaisedButton)Button("Extra · " + ExtraEffects.Names.Length + " effects", delegate
 			{
-				keyboard.Effect = kbExtraEffect.Text;
-				keyboardChoiceChanged();
                 kbExtraEffect.Focus();kbExtraEffect.DroppedDown=true;
 			});
 			extraTab.Dock = DockStyle.Top;
@@ -2445,7 +2448,18 @@ namespace GTBook
 				BackColor = Theme.White
 			};
 			softPanel.Controls.Add(speedPanel);
-			TrackBar animationSpeed = Slider(speedPanel, keyboard.Speed, S(4), 0, 9, "Animation speed");
+			var smoothness = new WheelSafeTrackBar {
+                AccessibleName = "Screen Sync smoothness", Minimum = 2, Maximum = 20,
+                Value = keyboard.SyncFadeMs / 50, TickStyle = TickStyle.None, LargeChange = 2
+            };
+            var smoothLabel = Label("Smoothness  " + keyboard.SyncFadeMs + " ms", 9f);
+            smoothness.ValueChanged += delegate {
+                keyboard.SyncFadeMs = smoothness.Value * 50;
+                smoothLabel.Text = "Smoothness  " + keyboard.SyncFadeMs + " ms";
+                QueueKeyboardInstant();
+            };
+            softPanel.Controls.AddRange(new Control[] { smoothLabel, smoothness });
+            TrackBar animationSpeed = Slider(speedPanel, keyboard.Speed, S(4), 0, 9, "Animation speed");
 			animationSpeed.ValueChanged += delegate
 			{
 				keyboard.Speed = animationSpeed.Value;
@@ -2453,7 +2467,11 @@ namespace GTBook
 			};
             var direction=Effect(softPanel,new[]{"Left → Right","Right → Left"},keyboard.Direction==1?"Right → Left":"Left → Right",S(324));
             direction.AccessibleName="Animation direction";direction.Left=S(320);
-            direction.SelectedIndexChanged+=(s,e)=>{keyboard.Direction=direction.SelectedIndex;QueueKeyboardInstant();};
+            direction.SelectedIndexChanged += delegate {
+                if (direction.SelectedIndex < 0 || keyboard.Direction == direction.SelectedIndex) return;
+                keyboard.Direction = direction.SelectedIndex;
+                QueueKeyboardInstant();
+            };
 			CheckBox awake = new CheckBox
 			{
 				Text = "Keep keyboard awake",
@@ -2469,19 +2487,31 @@ namespace GTBook
 			softPanel.Controls.Add(awake);
             var keyboardActions=new BufferedPanel{Location=new Point(S(22),S(366)),Size=new Size(softPanel.Width-S(44),S(48)),Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right,BackColor=Color.Transparent};
 			softPanel.Controls.Add(keyboardActions);
-			stopKeyboardButton = Button("Stop animation", async delegate
-			{
-                if(busy)return;
-                bool stopped=keyboardTask!=null;
-                try{Store.SaveFlag("resume-extra",false);}catch(Exception preferenceError){Store.Log(preferenceError.Message);}
-				await StopKeyboardAnimation();
-                if(stopped){((RaisedButton)stopKeyboardButton).Flash(lastKeyboardStopOk);shortcutToast.Notify(new FeedbackNotice{Kind=lastKeyboardStopOk?FeedbackKind.Message:FeedbackKind.Error,Title=lastKeyboardStopOk?"Animation paused":"Animation stopped with an error",Detail=lastKeyboardStopOk?"Last colour held. Your keyboard stays lit.":keyboardResult});}
-			});
+			stopKeyboardButton = Button("Stop animation", async () => await StopKeyboardFromEditor());
             ((RaisedButton)stopKeyboardButton).Accent=Color.FromArgb(226,79,70);
             stopKeyboardButton.Font=new Font("Segoe UI",10.5f,FontStyle.Bold);
-			stopKeyboardButton.Enabled = keyboardTask != null;
-			keyboardActions.Controls.Add(stopKeyboardButton);
-			Action arrangeActions=()=>{int w=Math.Min(S(300),Math.Max(S(120),keyboardActions.ClientSize.Width));stopKeyboardButton.SetBounds((keyboardActions.ClientSize.Width-w)/2,0,w,S(48));};
+			Button displayButton = null;
+            displayButton = Button(ScreenSyncDisplayLabel(), () => ChooseScreenSyncDisplay(displayButton));
+            displayButton.AccessibleName = "Choose Screen Sync display";
+            keyboardActions.Controls.Add(displayButton);
+            BuildKeyboardCycleControls(keyboardActions);
+            keyboardActions.Controls.Add(stopKeyboardButton);
+            Action arrangeActions = () => {
+                bool displaySelection = DisplayColourSync.Contains(keyboard.Effect);
+                displayButton.Visible = displaySelection;
+                int width = keyboardActions.ClientSize.Width;
+                int gap = S(8), intervalWidth = S(92), height = S(48);
+                bool wrap = displaySelection && width < S(500);
+                int left = displaySelection && !wrap ? (width - intervalWidth - 3 * gap) / 3 + gap : 0;
+                int top = wrap ? height + gap : 0;
+                int cycleWidth = Math.Max(1, (width - left - intervalWidth - 2 * gap) / 2);
+                if (displaySelection) displayButton.SetBounds(0, 0, wrap ? width : left - gap, height);
+                keyboardCycleButton.SetBounds(left, top, cycleWidth, height);
+                int intervalLeft = keyboardCycleButton.Right + gap;
+                keyboardCycleIntervalPicker.SetBounds(intervalLeft, top + (height - keyboardCycleIntervalPicker.Height) / 2, intervalWidth, keyboardCycleIntervalPicker.Height);
+                int stopLeft = keyboardCycleIntervalPicker.Right + gap;
+                stopKeyboardButton.SetBounds(stopLeft, top, Math.Max(1, width - stopLeft), height);
+            };
             keyboardActions.Resize+=(s,e)=>arrangeActions();arrangeActions();
 			kbOutcome = Label(keyboardResult, 9f);
 			kbOutcome.SetBounds(S(22), S(422), softPanel.Width - S(44), S(28));
@@ -2506,7 +2536,7 @@ namespace GTBook
 					keyboardHint.Left = padX;
 					keyboardHint.Width = innerW;
 					keyboardHint.Height = MeasureLabelHeight(keyboardHint, innerW, S(20));
-					previewWidget.SetBounds(padX, keyboardHint.Bottom + S(6), innerW, S(112));
+					previewWidget.SetBounds(padX, keyboardHint.Bottom + S(6), innerW, S(lightingTabs.Height > S(40) ? 82 : 112));
 					int effTop = previewWidget.Bottom + S(8);
 					tableLayoutPanel2.Width = innerW;
 					int halfEffW = Math.Max(S(80), (innerW - S(16)) / 2 - S(24));
@@ -2535,7 +2565,9 @@ namespace GTBook
 					animationSpeed.Location = new Point(0, S(22));
 					animationSpeed.Width = speedPanel.ClientSize.Width;
 					speedPanel.Height = Math.Max(S(56), animationSpeed.Bottom + S(2));
-					zoneLabel.SetBounds(left, sliderTop, speedPanel.Width, S(22));
+					smoothLabel.SetBounds(left, sliderTop, speedPanel.Width, S(22));
+                    smoothness.SetBounds(left, sliderTop + S(22), speedPanel.Width, S(34));
+                    zoneLabel.SetBounds(left, sliderTop, speedPanel.Width, S(22));
 					zones.Location = new Point(left, sliderTop + S(22));
 					zones.Width = Math.Min((int)(230 * s), speedPanel.Width);
 					direction.Location = new Point(left, speedPanel.Bottom + S(2));
@@ -2544,7 +2576,8 @@ namespace GTBook
 					int afterSliderTop = Math.Max(kbBright.Bottom, rightColBottom) + S(4);
 					ConfigureWrappingCheckBox(awake, softPanel.Width, 20);
 					awake.Location = new Point(padX, afterSliderTop);
-					keyboardActions.SetBounds(padX, awake.Bottom + S(8), innerW, S(48));
+					int actionsHeight = DisplayColourSync.Contains(keyboard.Effect) && innerW < S(500) ? S(48) * 2 + S(8) : S(48);
+					keyboardActions.SetBounds(padX, awake.Bottom + S(8), innerW, actionsHeight);
 					arrangeActions();
 					kbOutcome.Width = innerW;
 					kbOutcome.Location = new Point(padX, keyboardActions.Bottom + S(6));
@@ -2565,7 +2598,8 @@ namespace GTBook
                 extraHint.Text="Click to choose · "+ExtraEffects.Names.Length+" effects";
 				extraTab.Selected = flag;
 				tableLayoutPanel4.Visible = !screenSync;
-				speedPanel.Visible = flag && !screenSync;
+				smoothLabel.Visible = smoothness.Visible = screenSync;
+                speedPanel.Visible = flag && !screenSync;
                 direction.Visible=flag&&!screenSync;direction.Enabled=ExtraEffects.HasDirection(keyboard.Effect);
                 string motion=screenSync?"Follows the display":keyboard.Effect=="Zoom Bloom"?"Centre ↔ Edges":keyboard.Effect=="Starlight"?"Gentle twinkle":"Symmetric motion";
                 direction.Items[0]=direction.Enabled?"Left → Right":motion;
@@ -2588,6 +2622,7 @@ namespace GTBook
 				if (!syncingKeyboardChoice)
 				{
 					keyboard.Effect = kbEffect.Text;
+                    KeyboardEffectSelected();
 					keyboardChoiceChanged();
 					QueueKeyboardInstant();
 				}
@@ -2599,6 +2634,7 @@ namespace GTBook
 				if (!syncingKeyboardChoice)
 				{
 					keyboard.Effect = kbExtraEffect.Text;
+                    KeyboardEffectSelected();
 					keyboardChoiceChanged();
 					QueueKeyboardInstant();
 				}
@@ -2728,6 +2764,8 @@ namespace GTBook
 			request.Brightness = r.Brightness;
             request.KeyboardOnBrightness=r.KeyboardOnBrightness;
 			request.Speed = r.Speed;
+            request.SyncFadeMs = r.SyncFadeMs;
+            request.SyncDisplay = r.SyncDisplay;
 			request.Mode = r.Mode;
 			request.RearPowerEnabled = r.RearPowerEnabled;
             request.RearSecondBrightness=r.RearSecondBrightness;
@@ -2755,6 +2793,21 @@ namespace GTBook
             var sounds = new CheckBox { Text = "Play performance mode sounds", Checked = modeSounds, Font = new Font("Segoe UI", 9.5f), ForeColor = ink };
             sounds.CheckedChanged += (s, e) => { modeSounds = sounds.Checked; try { Directory.CreateDirectory(Store.DirectoryPath); File.WriteAllText(Path.Combine(Store.DirectoryPath, "mode-sounds.txt"), modeSounds.ToString()); } catch (Exception error) { status.Text = "Sound preference: " + error.Message; } };
             prefCard.Controls.Add(sounds);
+            var follow = new CheckBox { Text = "Follow Windows appearance", Checked = followWindowsTheme, Font = sounds.Font, ForeColor = ink };
+            followThemeBox = follow;
+            follow.CheckedChanged += delegate {
+                if (followWindowsTheme == follow.Checked) return;
+                followWindowsTheme = follow.Checked;
+                if (followWindowsTheme) themeMotion.SetDark(WindowsUsesDarkTheme());
+                else themeMotion.SetDark(Store.Flag("dark-theme"));
+                if (!preview) try { Store.SaveFlag("follow-windows-theme", followWindowsTheme); }
+                catch (Exception error) { status.Text = error.Message; }
+            };
+            prefCard.Controls.Add(follow);
+            var exportSettings = Button("Export settings", ExportSettings);
+            var importSettings = Button("Import settings", ImportSettings);
+            exportSettings.Enabled = importSettings.Enabled = !preview;
+            prefCard.Controls.AddRange(new Control[] { exportSettings, importSettings });
 
             settingsEnergySaver = new CheckBox { Text = "Turn on Windows Energy saver in Quiet mode", Checked = autoEnergySaver, Font = new Font("Segoe UI", 9.5f), ForeColor = ink };
             settingsEnergySaver.CheckedChanged += (s, e) => { if (settingsEnergySaver.Checked != autoEnergySaver) SetAutoEnergySaver(settingsEnergySaver.Checked); };
@@ -2799,7 +2852,7 @@ namespace GTBook
                 int padX = S(20), innerW = Math.Max(S(160), prefCard.Width - 2 * padX);
                 prefDesc.Left = padX; prefDesc.Width = innerW;
                 int y = prefDesc.Bottom + S(8);
-                foreach (var cb in new[] { sounds, settingsEnergySaver, settingsRearResumeMusic, lockKey, startupBox }) {
+                foreach (var cb in new[] { sounds, follow, settingsEnergySaver, settingsRearResumeMusic, lockKey, startupBox }) {
                     ConfigureWrappingCheckBox(cb, prefCard.Width, 20);
                     cb.Location = new Point(padX, y);
                     y = cb.Bottom + S(6);
@@ -2811,7 +2864,10 @@ namespace GTBook
                 int hideW = Math.Max(S(100), innerW - langW - gap);
                 choice.SetBounds(padX, ctrlTop, langW, S(34));
                 hideBtn.SetBounds(choice.Right + gap, ctrlTop - S(2), hideW, S(36));
-                prefCard.Height = Math.Max(choice.Bottom, hideBtn.Bottom) + S(12);
+                int backupTop = Math.Max(choice.Bottom, hideBtn.Bottom) + S(8);
+                exportSettings.SetBounds(padX, backupTop, langW, S(36));
+                importSettings.SetBounds(choice.Right + gap, backupTop, hideW, S(36));
+                prefCard.Height = importSettings.Bottom + S(12);
             });
 
             var powerCard = Card("Performance, cooling & tools", "Hover over Balanced, Performance, or Turbo for details.", 250);
@@ -3297,7 +3353,8 @@ namespace GTBook
 				EventWaitHandle stopSignal = musicStop;
                 using(var ready=new EventWaitHandle(false,EventResetMode.ManualReset,RearMusic.ReadyName)){
                 ready.Reset();
-				musicTask = Task.Factory.StartNew(() => WorkerClient.Run(request, int.MaxValue, stopSignal),CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
+				var musicOutput = request.LightingOutput(dimLighting);
+                musicTask = Task.Factory.StartNew(() => WorkerClient.Run(musicOutput, int.MaxValue, stopSignal),CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
 				Task<Reply> pending = musicTask;
 				status.Text = "Starting music sync… If no light reacts, check playback and the status below.";
                 var startup=Stopwatch.StartNew();
@@ -3312,6 +3369,7 @@ namespace GTBook
                     if(request.Feedback=="rear-toggle")NotifyApplied(request,Reply.Fail(rearResult));
 					return;
 				}
+                rearApplied++;
                 rearState.Applied(request);UpdateRearIndicator();
 				rearResult = "Music sync active · " + request.Effect + " · play audio on your default output";
 				status.Text = rearResult;
@@ -3337,7 +3395,7 @@ namespace GTBook
 		}
 
         private async Task StartKeyboardAnimation(Request request,bool fromShortcut,bool silent=false){
-            if(HardwareUnavailable)return;
+            if(HardwareUnavailable||keyboardStopping)return;
             if(preview){status.Text="Preview only · no keyboard commands sent.";return;}
             request=Copy(request,"keyboard-animation");
             if(!fromShortcut&&!ConfirmPreview(request)){status.Text="Kept current keyboard lighting.";return;}
@@ -3345,7 +3403,7 @@ namespace GTBook
             int generation=hardwareGeneration;
             await operations.WaitAsync();
             try{
-                if(HardwareUnavailable||generation!=hardwareGeneration)return;
+                if(HardwareUnavailable||generation!=hardwareGeneration||keyboardStopping)return;
                 busy=true;
                 if(keyboardTask==null||keyboardTask.IsCompleted||keyboardChannel==null){
                     await StartKeyboardWorker(request,silent,generation,1);
@@ -3355,7 +3413,8 @@ namespace GTBook
                     request.KeyboardSession=channel.Id;
                     PrepareLiveKeyboardUpdate(request);
                     var updateTime=Stopwatch.StartNew();
-                    var updated=await Task.Run(()=>channel.Update(request));
+                    var output = request.LightingOutput(dimLighting);
+                    var updated=await Task.Run(()=>channel.Update(output));
                     if(HardwareUnavailable||generation!=hardwareGeneration||keyboardChannel!=channel)return;
                     if(!updated.Ok){ReportKeyboardAnimationFailure(request,updated,silent);return;}
                     await Task.Run(()=>Store.Log("Keyboard live update | "+request.Effect+" | "+request.Brightness+"% | "+updateTime.ElapsedMilliseconds+" ms"));
@@ -3391,7 +3450,8 @@ namespace GTBook
                 using(var ready=new EventWaitHandle(false,EventResetMode.ManualReset,KeyboardAnimation.ReadyEventName(request.KeyboardSession))){
                     keyboardStop=new EventWaitHandle(false,EventResetMode.ManualReset,KeyboardAnimation.StopEventName(request.KeyboardSession));
                     var stop=keyboardStop;
-                    var pending=Task.Factory.StartNew(()=>RunKeyboardWorker(request,stop),CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
+                    var output = request.LightingOutput(dimLighting);
+                    var pending=Task.Factory.StartNew(()=>RunKeyboardWorker(output,stop),CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
                     keyboardTask=pending;
                     status.Text="Starting Extra · "+request.Effect+"…";
                     var timer=Stopwatch.StartNew();
@@ -3426,12 +3486,13 @@ namespace GTBook
 
         internal static void PrepareLiveKeyboardUpdate(Request request){request.ArmKeyboardAwake=request.KeepAwake;}
         private async Task RecordKeyboardAnimation(Request request,bool silent=false){
+            keyboardApplied++;
             runningKeyboardEffect=request;
             if(request.KeepAwake)keyboardAwakeConfigured=true;
             keyboardResult=request.Brightness==0?"Keyboard lights off":"Streaming · "+request.Effect;
             status.Text=keyboardResult;
             if(kbOutcome!=null&&!kbOutcome.IsDisposed){kbOutcome.Text=keyboardResult;TriggerCardReflow(kbOutcome.Parent);}
-            if(stopKeyboardButton!=null&&!stopKeyboardButton.IsDisposed)stopKeyboardButton.Enabled=true;
+            UpdateKeyboardCycleControls();
             if(!silent)NotifyApplied(request,new Reply{Ok=true});
             try{await Task.Run(()=>{Store.Save("keyboard",request);Store.SaveFlag("resume-extra",request.Brightness>0);});}catch(Exception error){status.Text+=" · preferences not saved: "+error.Message;}
         }
@@ -3517,10 +3578,7 @@ namespace GTBook
 				kbOutcome.Text = keyboardResult;
 				TriggerCardReflow(kbOutcome.Parent);
 			}
-			if (stopKeyboardButton != null && !stopKeyboardButton.IsDisposed)
-			{
-				stopKeyboardButton.Enabled = false;
-			}
+            UpdateKeyboardCycleControls();
 		}
 
 		private async void WatchMusic(Task<Reply> pending)
@@ -3607,10 +3665,11 @@ namespace GTBook
 					try
 					{
 						UpdateBattery();UpdateUiPolling();
-						if (!preview && confirmedMode == 3 && e.Mode == PowerModes.StatusChange) await EnergySaver.SyncAsync(3, autoEnergySaver);
+						if (e.Mode == PowerModes.StatusChange || e.Mode == PowerModes.Resume) UpdateLightingPower();
+                        if (!preview && confirmedMode == 3 && e.Mode == PowerModes.StatusChange) await EnergySaver.SyncAsync(3, autoEnergySaver);
 						if (e.Mode == PowerModes.Suspend)
 						{
-                            suspended=true;InvalidateHardwareSession();keyboardAwakeConfigured=false;UpdateUiPolling();
+                            suspended=true;ResetKeyboardCycleTimer();InvalidateHardwareSession();keyboardAwakeConfigured=false;UpdateUiPolling();
                             if(laptopKeys!=null)laptopKeys.ResetGestures();
 							await StopKeyboardAnimation();
 							await StopMusic();
@@ -3619,6 +3678,7 @@ namespace GTBook
 						{
                             suspended=false;UpdateUiPolling();
                             await InitializeHardware();
+                            ResetKeyboardCycleTimer();
 						}
 					}
 					catch (Exception ex2)
@@ -3695,7 +3755,7 @@ namespace GTBook
                 ReflowCardHeader(softPanel, diagDesc);
                 int top = Math.Max(S(74), diagDesc.Bottom + S(8));
                 int maxW = Math.Max(S(160), softPanel.Width - S(44));
-                int estActionH = maxW < S(490) ? S(96) : S(48);
+                int estActionH = maxW < S(320) ? S(196) : maxW < S(660) ? S(96) : S(48);
                 int viewportH = page != null && !page.IsDisposed ? page.ClientSize.Height : S(650);
                 int tabsH=deviceHelpTabs!=null?deviceHelpTabs.Height+deviceHelpTabs.Margin.Vertical:0;
                 int maxSpecH = Math.Max(S(200), viewportH - tabsH - top - S(16) - estActionH - page.Padding.Vertical - S(12));
@@ -3729,13 +3789,15 @@ namespace GTBook
             var saveDiagBtn=Button("Save diagnostics", SaveDiagnostics);
             saveDiagBtn.SetBounds(originalControls.Right + S(10), 0, S(165), S(42));
 			flowLayoutPanel2.Controls.Add(saveDiagBtn);
+            var performanceDashboardBtn = Button("Performance history", ShowPerformanceDashboard);
+            flowLayoutPanel2.Controls.Add(performanceDashboardBtn);
 			Action layoutDiagActions = () => {
 				if (flowLayoutPanel2.IsDisposed) return;
 				int maxW = Math.Max(S(180), flowLayoutPanel2.Width);
 				int gap = S(10), rowGap = S(8), btnH = S(42);
 				int x = 0, y = 0;
-				Control[] btns = { refreshBtn, originalControls, saveDiagBtn };
-				int[] widths = { S(135), S(165), S(165) };
+				Control[] btns = { refreshBtn, originalControls, saveDiagBtn, performanceDashboardBtn };
+				int[] widths = { S(135), S(165), S(165), S(165) };
 				for (int i = 0; i < btns.Length; i++) {
 					int bw = Math.Min(widths[i], maxW);
 					if (x > 0 && x + bw > maxW) {
@@ -4256,6 +4318,7 @@ namespace GTBook
                 var reply=await Task.Run(()=>ExecuteHardware(new Request{Action="refresh"}));
                 if(HardwareUnavailable||busy||revision!=settingsRevision)return;
                 hardwareReady=reply.Ok&&reply.Data.ContainsKey("mode");
+                RecordTemperatures(reply);
                 bool wasFailed=readingsFailed;
                 readingsFailed=!reply.Ok;
                 if(reply.Ok){
@@ -4328,7 +4391,7 @@ namespace GTBook
 			r = new JavaScriptSerializer().Deserialize<Request>(new JavaScriptSerializer().Serialize(r));
 			if ((r.Action == "keyboard" || r.Action == "keyboard-animation") && ExtraEffects.Contains(r.Effect))
 			{
-				await StartKeyboardAnimation(r, fromShortcut);
+				await StartKeyboardAnimation(r, fromShortcut, r.Feedback == CycleFeedback);
 				return;
 			}
 			if ((r.Action == "gpu" || !background && !fromShortcut) && !ConfirmPreview(r))
@@ -4377,7 +4440,8 @@ namespace GTBook
 					await StopMusic();
 				}
                 if(HardwareUnavailable||generation!=hardwareGeneration)return;
-				Reply reply = await Task.Run(() => ExecuteHardware(r));
+				var output = r.LightingOutput(dimLighting);
+                Reply reply = await Task.Run(() => ExecuteHardware(output));
                 if(HardwareUnavailable||generation!=hardwareGeneration)return;
                 if(r.Action=="keyboard"&&reply.Ok&&r.KeepAwake)keyboardAwakeConfigured=true;
                 if(r.Action=="refresh"){
@@ -4386,6 +4450,8 @@ namespace GTBook
                     if(reply.Ok){readingsUpdatedUtc=DateTime.UtcNow;if(readingsFailed||status.Text.StartsWith("Getting to know")){status.Text="Readings updated · "+DateTime.Now.ToString("HH:mm:ss");status.ForeColor=ink;}readingsFailed=false;}else readingsFailed=true;
                 }
                 MergeHardwareReply(reply);
+                if (reply.Ok && r.Action == "keyboard") keyboardApplied++;
+                if (reply.Ok && (r.Action == "rear" || r.Action == "rear-off")) rearApplied++;
 				if (reply.Data.ContainsKey("rear-power"))
 				{
 					rearState.ObservePower(reply.Data["rear-power"] == "On");

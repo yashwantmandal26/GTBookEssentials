@@ -18,6 +18,7 @@ namespace GTBook {
         public bool CanApply(Request draft){return PowerOn==true&&(applied==null||!RearLighting.SameLook(applied,draft));}
         Request applied;
         static Request Clone(Request r){return new Request{Action=r.Action,Mode=r.Mode,Effect=r.Effect,Colors=(string[])r.Colors.Clone(),Brightness=r.Brightness,Speed=r.Speed,Enabled=r.Enabled,RearPowerEnabled=r.RearPowerEnabled,RearSecondBrightness=r.RearSecondBrightness,KeepAwake=r.KeepAwake,ZoneEffect=r.ZoneEffect,Step=r.Step};}
+        internal Request AppliedLook() { return applied == null ? null : Clone(applied); }
         public void Edited(){HasEdits=true;}
         public void Edited(Request draft){HasEdits=applied==null||!RearLighting.SameLook(applied,draft);}
         public void Applied(Request r){IsStarting=false;PreviewDraft=false;HasEdits=false;Failure=null;PowerOn=r.Action!="rear-off"&&r.Brightness>0;applied=Clone(r);}

@@ -15,7 +15,14 @@ namespace GTBook {
         public bool Running {get{return timer.Enabled;}}
         public ThemeMotion(Func<IEnumerable<Control>> controls){roots=controls;DarkTarget=Theme.Depth>=.5f;timer.Tick+=(s,e)=>Advance(clock.Elapsed.TotalMilliseconds);}
         public static float Position(float start,bool dark,double milliseconds){float x=(float)Math.Max(0,Math.Min(1,milliseconds/320));x=x*x*(3-2*x);return start+((dark?1:0)-start)*x;}
-        public void Toggle(){origin=Theme.Depth;DarkTarget=!DarkTarget;clock.Restart();timer.Start();}
+        public void Toggle(){SetDark(!DarkTarget);}
+        public void SetDark(bool dark){
+            if (DarkTarget == dark) return;
+            origin = Theme.Depth;
+            DarkTarget = dark;
+            clock.Restart();
+            timer.Start();
+        }
         public void Advance(double milliseconds){var previous=Theme.Palette;Theme.SetDepth(Position(origin,DarkTarget,milliseconds));Theme.Apply(roots(),previous);if(milliseconds>=320){timer.Stop();clock.Stop();}}
         public void Dispose(){timer.Stop();timer.Dispose();clock.Stop();}
     }

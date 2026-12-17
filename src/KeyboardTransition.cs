@@ -60,10 +60,10 @@ namespace GTBook {
     // Interpolate actual emitted colours and intensity; never insert a black/reset frame.
     public sealed class KeyboardTransition {
         public const double Duration=.20;
-        readonly Func<Request,Color[]> sampleDisplay;
+        readonly Func<Request,double,Color[]> sampleDisplay;
         Request target;double phaseOrigin,phaseOffset,started;
         Color[] from,last;double fromBrightness,lastBrightness;
-        public KeyboardTransition(Request initial,Func<Request,Color[]> sampleDisplay=null){target=initial;lastBrightness=initial.Brightness;this.sampleDisplay=sampleDisplay;}
+        public KeyboardTransition(Request initial,Func<Request,double,Color[]> sampleDisplay=null){target=initial;lastBrightness=initial.Brightness;this.sampleDisplay=sampleDisplay;}
         public Request Target{get{return target;}}
         public double Brightness{get{return lastBrightness;}}
         public bool Settled(double seconds){return from==null||seconds-started>=Duration;}
@@ -76,7 +76,7 @@ namespace GTBook {
         public Color[] Frame(double seconds){
             double phase=(Math.Max(0,seconds-phaseOrigin)*ExtraEffects.SpeedScale(target.Speed)+phaseOffset)/ExtraEffects.SpeedScale(target.Speed);
             bool screenSync=DisplayColourSync.Contains(target.Effect);
-            var desired=sampleDisplay!=null&&screenSync?sampleDisplay(target):ExtraEffects.Frame(target,phase);
+            var desired=sampleDisplay!=null&&screenSync?sampleDisplay(target,seconds):ExtraEffects.Frame(target,phase);
             double x=from==null?1:Math.Max(0,Math.Min(1,(seconds-started)/Duration));double blend=x*x*(3-2*x);
             lastBrightness=from==null?target.Brightness:fromBrightness+(target.Brightness-fromBrightness)*blend;
             if(from!=null&&blend<1)for(int z=0;z<4;z++)desired[z]=screenSync?DisplayColourSync.Blend(from[z],desired[z],blend):LightingColour.MixHue(from[z],desired[z],blend);

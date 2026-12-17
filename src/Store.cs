@@ -4,7 +4,7 @@ using System.Text;
 using System.Web.Script.Serialization;
 
 namespace GTBook {
-    public static class Store {
+    public static partial class Store {
         static readonly object gate=new object();public static string Warning="";
 #if TESTING
         public static readonly string DirectoryPath=Path.Combine(Path.GetTempPath(),"GTBook-test-profile-"+Guid.NewGuid().ToString("N"));
@@ -56,6 +56,14 @@ namespace GTBook {
                 if(enabled)AtomicText(journal,bool.TrueString);
             }
         }
+        internal static void SaveRearOffPreset(Request preset) {
+            lock (gate) {
+                Protocol.Validate(preset);
+                preset.RearPowerEnabled = false;
+                AtomicText(Path.Combine(DirectoryPath, "rear-power-enabled.txt"), bool.FalseString);
+                SavePath(Path.Combine(DirectoryPath, "rear.json"), preset);
+            }
+        }
         internal static void SaveRearPowerEnabled(string path,bool enabled){
             lock(gate){
                 Request preset=LoadPath(path);
@@ -73,5 +81,29 @@ namespace GTBook {
         public static bool Flag(string name,bool fallback=false){return FlagPath(Path.Combine(DirectoryPath,name+".txt"),fallback);}
         internal static bool FlagPath(string path,bool fallback=false){lock(gate){try{return ReadFlag(path);}catch{try{return ReadFlag(path+".bak");}catch{return fallback;}}}}
         public static void SaveFlag(string name,bool value){lock(gate)AtomicText(Path.Combine(DirectoryPath,name+".txt"),value.ToString());}
+
+        private const string KeyboardCycleFile = "keyboard-cycle-minutes.txt";
+
+        private static bool TryParseKeyboardCycleMinutes(string value, out int minutes) {
+            return int.TryParse(value, out minutes) && (minutes == 5 || minutes == 10 || minutes == 30 || minutes == 60);
+        }
+
+        internal static int KeyboardCycleMinutes() {
+            lock (gate) {
+                string path = Path.Combine(DirectoryPath, KeyboardCycleFile);
+                foreach (string candidate in new[] { path, path + ".bak" }) {
+                    try {
+                        int minutes;
+                        if (File.Exists(candidate) && TryParseKeyboardCycleMinutes(File.ReadAllText(candidate), out minutes)) return minutes;
+                    } catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+                return 5;
+            }
+        }
+
+        internal static void SaveKeyboardCycleMinutes(int minutes) {
+            lock (gate) AtomicText(Path.Combine(DirectoryPath, KeyboardCycleFile), minutes.ToString());
+        }
     }
 }

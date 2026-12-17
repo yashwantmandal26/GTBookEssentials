@@ -150,7 +150,7 @@ namespace GTBook {
             }
             return frames;
         }
-        public static int LiveStream(Request initial,Func<bool> stopping,Func<bool> ownerAlive,Func<byte[][],bool> write,Action<bool> power,Func<Request> update,Action applied,Action ready,Func<double> seconds,Action<int> wait,Func<Request,Color[]> sampleDisplay=null){
+        public static int LiveStream(Request initial,Func<bool> stopping,Func<bool> ownerAlive,Func<byte[][],bool> write,Action<bool> power,Func<Request> update,Action applied,Action ready,Func<double> seconds,Action<int> wait,Func<Request,double,Color[]> sampleDisplay=null){
             var transition=new KeyboardTransition(initial,sampleDisplay);var clock=new FrameClock();bool powered=initial.Brightness>0,pending=false;int frames=0;double nextCheck=0;
             while(!stopping()){
                 double elapsed=seconds();if(elapsed>=nextCheck){if(!ownerAlive())break;nextCheck=elapsed+1;}
@@ -167,7 +167,7 @@ namespace GTBook {
                         if(pending){applied();pending=false;}
                     }
                 }
-                wait(pending?33:transition.Target.Brightness==0?1000:DisplayColourSync.Contains(transition.Target.Effect)?100:67);
+                wait(pending?33:transition.Target.Brightness==0?1000:DisplayColourSync.Contains(transition.Target.Effect)?40:67);
             }
             return frames;
         }
@@ -190,7 +190,7 @@ namespace GTBook {
                     if(r.KeepAwake&&r.ArmKeyboardAwake)keyboard.Send(Protocol.Keyboard(0x19,"#000000",0));
                     // Enter the reviewed static-zone mode once per connection. Live changes
                     // reuse this connection and never repeat its initial mode/watchdog setup.
-                    var first=DisplayColourSync.Contains(r.Effect)?display.Sample(r):ExtraEffects.Frame(r,0);
+                    var first=DisplayColourSync.Contains(r.Effect)?display.Sample(r,0):ExtraEffects.Frame(r,0);
                     keyboard.Send(DisplayColourSync.Contains(r.Effect)?DisplayColourSync.Packet(0x11,first[0],r.Brightness):Protocol.Keyboard(0x11,LightingColour.Hex(first[0]),r.Brightness));
                     bool awake=r.KeepAwake&&r.ArmKeyboardAwake;
                     lease.Release();

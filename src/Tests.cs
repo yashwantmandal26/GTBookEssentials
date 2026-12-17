@@ -318,10 +318,10 @@ namespace GTBook {
                             var expected=effect==DisplayColourSync.Zones?new[]{153,153,26,26}:new[]{153,153,153,153};
                             Check(packets.Select(p=>(int)p[10]).SequenceEqual(expected),"wrong brightness for mixed white and black");
                             graphics.Clear(Color.Black);palette=DisplayColourSync.ReadPalette(screen);
-                            for(int tick=1;tick<=6;tick++)packets=transition.Packets(tick*.067);
+                            for(int tick=1;tick<=12;tick++)packets=transition.Packets(tick*.04);
                             Check(packets.All(p=>p[7]==255&&p[8]==255&&p[9]==255&&p[10]==26),"black screen did not settle at 10% white");
                             graphics.Clear(Color.White);palette=DisplayColourSync.ReadPalette(screen);
-                            for(int tick=7;tick<=12;tick++)packets=transition.Packets(tick*.067);
+                            for(int tick=13;tick<=24;tick++)packets=transition.Packets(tick*.04);
                             Check(packets.All(p=>p[7]==255&&p[8]==255&&p[9]==255&&p[10]==153),"white screen did not restore selected brightness");
                             graphics.Clear(Color.Black);palette=DisplayColourSync.ReadPalette(screen);
                             transition.Change(new Request{Effect=effect,Brightness=0},1);
@@ -332,23 +332,51 @@ namespace GTBook {
                     }
                 }
             });
-            test("Screen Sync follows changing hues quickly and fades to black without washed-out frames",()=>{
+            test("Screen Sync eases between vivid hues and neutral light in both modes",()=>{
                 Func<Color,DisplayColourSync.Palette> solid=colour=>new DisplayColourSync.Palette(new[]{colour,colour,colour,colour},colour);
+                Func<Color,bool> vivid=colour=>Math.Min(colour.R,Math.Min(colour.G,colour.B))==0&&
+                    Math.Max(colour.R,Math.Max(colour.G,colour.B))==255;
                 foreach(string effect in new[]{DisplayColourSync.Zones,DisplayColourSync.Full}){
-                    Color screen=Color.Red;
-                    using(var sync=new DisplayColourSync(()=>solid(screen))){
+                    Color screen=Color.FromArgb(128,64,64);
+                    int captures=0;
+                    using(var sync=new DisplayColourSync(()=>{captures++;return solid(screen);})){
                         var request=new Request{Effect=effect,Brightness=100};
-                        Check(sync.Sample(request).All(c=>c.ToArgb()==Color.Red.ToArgb()),"first sample is delayed");
-                        screen=Color.Blue;
-                        Color[] first=sync.Sample(request);
-                        Check(first.All(c=>c.B>c.R&&c.R>0&&c.G==0),"dramatic hue change is abrupt, slow or desaturated");
-                        for(int tick=0;tick<5;tick++)Check(sync.Sample(request).All(c=>c.G==0),"hue transition washed out");
-                        Check(sync.Sample(request).All(c=>c.ToArgb()==Color.Blue.ToArgb()),"hue failed to settle");
+                        Check(sync.Sample(request,0).All(c=>c.ToArgb()==Color.Red.ToArgb()),"first sample was delayed or dim");
+                        screen=Color.FromArgb(0,64,128);
+                        sync.Sample(request,.04);
+                        sync.Sample(request,.08);
+                        Check(captures==1,"intermediate frames recaptured the screen");
+                        Check(sync.Sample(request,.12).All(c=>c.ToArgb()==Color.Red.ToArgb()),"first fade frame jumped");
+                        var early=sync.Sample(request,.16);
+                        Check(early.All(c=>vivid(c)&&c.R==255&&c.B>0&&c.B<255),"fade did not travel through vivid intermediate hues");
+                        Check(sync.Sample(request,.48).All(c=>c.R==0&&Math.Abs(c.G-128)<=1&&c.B==255),
+                            "dark sky blue did not settle at full value while preserving hue");
+                        screen=Color.White;
+                        sync.Sample(request,.60);
+                        var fadeOut=sync.Sample(request,.68);
+                        Check(fadeOut.All(c=>c.R==0&&c.G>0&&c.B>c.G&&c.B<255),"white transition lost its saturated outgoing hue");
+                        var fadeIn=sync.Sample(request,.84);
+                        Check(fadeIn.All(c=>c.R==c.G&&c.G==c.B&&c.R>0&&c.R<255),"white switched on without fading");
+                        Check(sync.Sample(request,.96).All(c=>c.ToArgb()==Color.White.ToArgb()),"white did not restore full brightness");
                         screen=Color.Black;
-                        Check(sync.Sample(request).All(c=>c.R==0&&c.G==0&&c.B>0&&c.B<255),"fade to neutral introduced a washed-out colour");
-                        for(int tick=0;tick<5;tick++)sync.Sample(request);
-                        Check(sync.Sample(request).All(c=>c.ToArgb()==Color.Black.ToArgb()),"neutral screen did not go dark");
+                        sync.Sample(request,1.08);
+                        Check(sync.Sample(request,1.20).All(c=>c.R==c.G&&c.G==c.B&&c.R>0&&c.R<255),"dark screen cut the light abruptly");
+                        Check(sync.Sample(request,1.44).All(c=>c.ToArgb()==Color.Black.ToArgb()),"neutral screen did not go dark");
                     }
+                }
+            });
+            test("Screen Sync retargets an active zone fade without stepping or moving the other zones",()=>{
+                var zones=new[]{Color.Red,Color.Orange,Color.Lime,Color.Purple};
+                using(var sync=new DisplayColourSync(()=>new DisplayColourSync.Palette(zones,Color.Red))){
+                    var request=new Request{Effect=DisplayColourSync.Zones,Brightness=100};
+                    sync.Sample(request,0);
+                    zones[0]=Color.Blue;
+                    sync.Sample(request,.12);
+                    var before=sync.Sample(request,.219)[0];
+                    zones[0]=Color.Lime;
+                    var redirected=sync.Sample(request,.221);
+                    Check(Math.Abs(redirected[0].R-before.R)<=4&&Math.Abs(redirected[0].B-before.B)<=4&&redirected[0].G==0,"new sample jumped away from the current fade");
+                    Check(sync.Sample(request,.60).Select(c=>c.ToArgb()).SequenceEqual(zones.Select(c=>LightingColour.Vivid(c).ToArgb())),"zone fade did not settle independently");
                 }
             });
             test("Screen Sync requires an initial capture and preserves a valid frame during capture loss",()=>{
@@ -364,19 +392,19 @@ namespace GTBook {
                         }catch(IOException error){failure=error.Message;}
                         Check(failure==DisplayColourSync.CaptureUnavailable&&attempts==3&&!ready&&writes==0,"missing capture was acknowledged as a black frame");
                         request.Brightness=0;
-                        Check(unavailable.Sample(request).All(c=>c.ToArgb()==Color.Black.ToArgb())&&attempts==3,"Off required a display capture");
+                        Check(unavailable.Sample(request,0).All(c=>c.ToArgb()==Color.Black.ToArgb())&&attempts==3,"Off required a display capture");
                     }
                     request.Brightness=100;attempts=0;
                     var black=new DisplayColourSync.Palette(new[]{Color.Black,Color.Black,Color.Black,Color.Black},Color.Black);
                     using(var recovering=new DisplayColourSync(()=>++attempts==2?black:null)){
                         Check(recovering.EnsureSample(request)&&attempts==2,"transient first capture failure did not recover");
-                        Check(recovering.Sample(request).All(c=>c.ToArgb()==Color.Black.ToArgb()),"a real black capture was rejected");
+                        Check(recovering.Sample(request,0).All(c=>c.ToArgb()==Color.Black.ToArgb()),"a real black capture was rejected");
                     }
                     var red=new DisplayColourSync.Palette(new[]{Color.Red,Color.Red,Color.Red,Color.Red},Color.Red);
                     attempts=0;
                     using(var lost=new DisplayColourSync(()=>++attempts==1?red:null)){
-                        lost.Sample(request);
-                        Check(lost.Sample(request).All(c=>c.ToArgb()==Color.Red.ToArgb()),"capture loss erased the last valid frame");
+                        lost.Sample(request,0);
+                        Check(lost.Sample(request,.12).All(c=>c.ToArgb()==Color.Red.ToArgb())&&attempts==2,"capture loss erased the last valid frame");
                     }
                 }
             });
@@ -865,7 +893,9 @@ namespace GTBook {
                     host.Show();
                     int commits=0;
                     picker.SelectionChangeCommitted += (sender,args) => commits++;
+                    Languages.Apply(host);
                     picker.SelectedIndex=1;
+                    Languages.Apply(host);
                     Check(commits==0&&picker.Text=="Hybrid","Programmatic selection committed a request");
                     picker.PerformClick();
                     var menu=(ToolStripDropDownMenu)PrivateField(picker,"menu");
@@ -875,6 +905,39 @@ namespace GTBook {
                     picker.PerformClick();
                     ((ToolStripMenuItem)menu.Items[2]).PerformClick();
                     Check(commits==1&&picker.SelectedIndex==2&&!picker.DroppedDown,"New GPU mode did not commit exactly once");
+                }
+            });
+            test("Keyboard cycle follows the Extra menu, resets the timer and stops with the animation",()=>{
+                using(var form = new MainWindow(true)) {
+                    form.ShowInTaskbar = false;
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-32000, -32000);
+                    form.Show();
+                    form.ShowPage("Lighting");
+                    var effects = (ComboBox)PrivateField(form,"kbExtraEffect");
+                    var interval = (ComboBox)PrivateField(form,"keyboardCycleIntervalPicker");
+                    var cycle = (RaisedButton)PrivateField(form,"keyboardCycleButton");
+                    var stop = (Button)PrivateField(form,"stopKeyboardButton");
+                    var timer = (System.Windows.Forms.Timer)PrivateField(form,"keyboardCycleTimer");
+                    Check(interval.Items.Cast<string>().SequenceEqual(new[]{"5 min","10 min","30 min","1 hour"}),"Unexpected interval options");
+                    Check(interval.SelectedIndex == 0 && !cycle.Selected && !timer.Enabled,"Cycle should start off with a five-minute default");
+                    effects.SelectedItem = "Neon Pulse";
+                    cycle.PerformClick();
+                    Check(cycle.Selected && effects.Text == "Neon Pulse" && timer.Enabled && timer.Interval == 300000,"Enabling cycle should keep the current Extra effect for a full interval");
+                    InvokePrivate(form,"AdvanceKeyboardCycle");
+                    Check(effects.Text == "Candy Chase","Cycle skipped the next dropdown entry");
+                    interval.SelectedItem = "10 min";
+                    Check(effects.Text == "Candy Chase" && timer.Enabled && timer.Interval == 600000,"Changing interval should restart the timer on the same effect");
+                    timer.Interval = 1000;
+                    effects.SelectedItem = DisplayColourSync.Full;
+                    Check(timer.Enabled && timer.Interval == 600000,"Selecting another Extra effect should reset the full interval");
+                    InvokePrivate(form,"AdvanceKeyboardCycle");
+                    Check(effects.Text == "Aurora","Last effect did not wrap to Aurora");
+                    InvokePrivate(form,"AdvanceKeyboardCycle");
+                    Check(effects.Text == "Rainbow Prism","Cycle did not continue from Aurora");
+                    stop.PerformClick();
+                    InvokePrivate(form,"AdvanceKeyboardCycle");
+                    Check(!cycle.Selected && !timer.Enabled && effects.Text == "Rainbow Prism","Stop animation allowed the cycle to continue");
                 }
             });
             test("Cancelling the GPU dropdown countdown restores the current selection without a firmware write",()=>{
@@ -2377,6 +2440,53 @@ namespace GTBook {
                     Check(writes.Count==before,"failed gate read led to a guessed power change");
                 }
             });
+            test("Screen Sync timing survives saved settings and applies to both sampling modes",()=>{
+                var legacy = new JavaScriptSerializer().Deserialize<Request>("{\"Action\":\"keyboard\"}");
+                Check(legacy.SyncFadeMs == 350, "older settings lost the default fade");
+                MustThrow(()=>Protocol.Validate(new Request { SyncFadeMs = 0 }));
+                foreach (var effect in new[] { DisplayColourSync.Full, DisplayColourSync.Zones })
+                foreach (int duration in new[] { 100, 1000 }) {
+                    var colour = Color.Red;
+                    using (var sync = new DisplayColourSync(()=>new DisplayColourSync.Palette(Enumerable.Repeat(colour,4).ToArray(),colour))) {
+                        var request = new Request { Effect = effect, SyncFadeMs = duration };
+                        sync.Sample(request,0);
+                        colour = Color.Blue;
+                        sync.Sample(request,.12);
+                        var frame = sync.Sample(request,.28);
+                        Check(frame.All(c=>duration == 100 ? c.B == 255 && c.R == 0 : c.R == 255 && c.B > 0), "wrong slider duration");
+                    }
+                }
+            });
+            test("RGB profiles round-trip both zones, preserve rear Off and restore AC brightness",()=>{
+                var profile = new LightingProfile {
+                    Name = "Evening", RearOn = true,
+                    Keyboard = new Request { Action = "keyboard", Effect = "Four zones", Brightness = 80, SyncFadeMs = 600 },
+                    Rear = new Request { Action = "rear", Effect = "Loop", Brightness = 70, RearSecondBrightness = 40 }
+                };
+                LightingProfiles.Save(new List<LightingProfile> { profile });
+                var saved = LightingProfiles.Load().Single();
+                Check(saved.Name == profile.Name && saved.Keyboard.SyncFadeMs == 600 && saved.RearOn, "profile round trip");
+                var writes = new List<Request>();
+                using (var form = new MainWindow(false))
+                using (var toast = (ShortcutToast)PrivateField(form,"shortcutToast")) {
+                    form.ExecuteHardware = request => { writes.Add(request); return new Reply { Ok = true }; };
+                    SetPrivateField(form, "dimLighting", true);
+                    DrainUiTask(InvokeTask(form,"ApplyLightingProfile",saved));
+                    Check(writes.Count == 2 && writes[0].Brightness == 40 && writes[1].Brightness == 35 &&
+                        writes[1].RearSecondBrightness == 20, "profile did not dim both lights: "+string.Join(", ", writes.Select(r=>r.Action+" "+r.Brightness+"/"+r.RearSecondBrightness))+" "+((Label)PrivateField(form,"status")).Text);
+                    Check(Store.Load("keyboard").Brightness == 80 && Store.Load("rear").Brightness == 70, "dimming overwrote saved levels");
+                    SetPrivateField(form, "dimLighting", false);
+                    DrainUiTask(InvokeTask(form,"ReapplyLightingPower"));
+                    Check(writes.Count == 4 && writes[2].Brightness == 80 && writes[3].Brightness == 70, "AC brightness not restored");
+                    saved.RearOn = false;
+                    saved.Keyboard.Brightness = 0;
+                    DrainUiTask(InvokeTask(form,"ApplyLightingProfile",saved));
+                    Check(writes.Last().Action == "rear-off" && Store.Load("rear").RearPowerEnabled == false, "profile lost rear Off");
+                    int count = writes.Count;
+                    DrainUiTask(InvokeTask(form,"ReapplyLightingPower"));
+                    Check(writes.Count == count, "power change lit a disabled zone");
+                }
+            });
             test("Window icon preserves multi-resolution frames and ShowWithDeviceControl ensures taskbar state",()=>{
                 using(var windowIcon=AppIdentity.LoadWindowIcon())
                 using(var small=new Icon(windowIcon,16,16))
@@ -2404,6 +2514,49 @@ namespace GTBook {
                         Check(p.Zones[3].R>200&&p.Zones[3].G>200&&p.Zones[3].B<50,"zone 3 yellow mismatch for "+fmt);
                     }
                 }
+            });
+            test("Settings backup restores portable preferences and rejects unknown entries",()=>{
+                var file = Path.Combine(Store.DirectoryPath, "backup-test.json");
+                var invalid = Path.Combine(Store.DirectoryPath, "invalid-test.json");
+                var json = new JavaScriptSerializer();
+                Store.Save("keyboard", new Request { Action = "keyboard", Effect = DisplayColourSync.Zones,
+                    SyncDisplay = @"\\.\DISPLAY2", SyncFadeMs = 650 });
+                Store.SaveFlag("follow-windows-theme", true);
+                Store.SaveKeyboardCycleMinutes(30);
+                Store.ExportPreferences(file);
+                File.WriteAllText(invalid, json.Serialize(new Store.SettingsArchive {
+                    Version = 1, Preferences = new Dictionary<string, string> { { "gpu-restart-state.json", "{}" } }
+                }));
+                bool rejected = false;
+                try { Store.StagePreferences(invalid); }
+                catch (InvalidDataException) { rejected = true; }
+                Check(rejected, "backup accepted transient GPU state");
+                Store.SaveFlag("follow-windows-theme", false);
+                Store.SaveKeyboardCycleMinutes(60);
+                Store.Save("keyboard", new Request { Action = "keyboard" });
+                Store.StagePreferences(file);
+                Check(!Store.Flag("follow-windows-theme"), "import changed settings before restart");
+                Store.RestoreStagedPreferences();
+                var restored = Store.Load("keyboard");
+                Check(Store.Flag("follow-windows-theme") && Store.KeyboardCycleMinutes() == 30 && restored.SyncFadeMs == 650 &&
+                    restored.SyncDisplay == @"\\.\DISPLAY2", "portable preferences were not restored");
+                using (var form = new MainWindow(false)) {
+                    Check((int)PrivateField(form,"keyboardCycleInterval") == 2 &&
+                        !(bool)PrivateField(form,"keyboardCycleEnabled"), "Restart should remember the interval with cycling off");
+                }
+                Check(json.Deserialize<Request>("{\"Action\":\"keyboard\"}").SyncDisplay == "", "legacy display fallback changed");
+            });
+            test("Temperature history treats asleep and invalid sensors as gaps",()=>{
+                Check(TemperatureChart.Parse("42 °C") == 42 && TemperatureChart.Parse("0 °C") == null &&
+                    TemperatureChart.Parse("Unavailable (error 5)") == null, "temperature graph accepted an invalid reading");
+                var list = new List<TemperatureChart.Reading> {
+                    new TemperatureChart.Reading { Time = DateTime.UtcNow.AddSeconds(-10), Cpu = 45 },
+                    new TemperatureChart.Reading { Time = DateTime.UtcNow, Cpu = 48, Gpu = 59 }
+                };
+                using (var chart = new TemperatureChart(list) { Size = new Size(410, 230) })
+                using (var bitmap = new Bitmap(chart.Width, chart.Height)) chart.DrawToBitmap(bitmap, chart.ClientRectangle);
+                var meter = new AppResourceMeter();
+                Check(meter.Sample().Contains("Processes  1"), "dashboard missed the current app process");
             });
             output.AppendLine(passed+" passed, "+failed+" failed. Hardware was not changed.");
             File.WriteAllText(report,output.ToString());

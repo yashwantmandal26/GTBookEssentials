@@ -231,8 +231,11 @@ namespace GTBook
 				{
 					Store.Log(Convert.ToString(e.ExceptionObject));
 				};
+                try { Store.RestoreStagedPreferences(); Languages.Reload(); }
+                catch (Exception error) { MessageBox.Show("Could not restore settings. " + error.Message, "GTBOOK Essentials"); }
                 using(var main=new MainWindow(false,args.Contains("--startup")))using(var signals=new AppSignals(main))Application.Run(main);
 			}
+            if (MainWindow.RestartAfterImport) Process.Start(new ProcessStartInfo(Application.ExecutablePath) { UseShellExecute = true });
 			return Environment.ExitCode;
 		}
 	}

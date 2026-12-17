@@ -13,14 +13,18 @@ namespace GTBook {
         const int ZoneCount = 4, Width = 64, Height = 32, HueBins = 12, MinimumChroma = 3;
         const int ColourOnColour = 3;
         const int DarkScreenLevel = 32, DarkKeyboardBrightness = 10;
+        const double CaptureInterval = .10;
         const uint CopyScreen = 0x00CC0020; // SRCCOPY avoids DWM CAPTUREBLT composition stalls.
         static readonly Palette Example = new Palette(new[] {Color.OrangeRed, Color.Gold, Color.DeepSkyBlue, Color.Magenta}, Color.DeepSkyBlue);
         internal const string CaptureUnavailable = "Screen Sync could not capture the primary display. Try again once the Windows desktop is visible.";
         readonly Func<Palette> capturePalette;
         Bitmap sample;
-        Palette previous;
+        Fade[] zones;
+        Fade full;
+        double nextCapture = double.NaN;
+        string displayName = "";
 
-        public DisplayColourSync() { capturePalette = () => Capture() ? ReadPalette(sample) : null; }
+        public DisplayColourSync() { capturePalette = () => Capture(displayName) ? ReadPalette(sample) : null; }
         internal DisplayColourSync(Func<Palette> capturePalette) { this.capturePalette = capturePalette; }
 
         internal sealed class Palette {
@@ -42,7 +46,8 @@ namespace GTBook {
             } else {
                 // Send fully saturated RGB and carry the fade in the brightness byte.
                 int peak = Math.Max(colour.R, Math.Max(colour.G, colour.B));
-                brightness = (int)Math.Round(brightness * peak / 255.0);
+                brightness = Math.Max(Math.Min(brightness, DarkKeyboardBrightness),
+                    (int)Math.Round(brightness * peak / 255.0));
                 colour = LightingColour.Vivid(colour);
             }
             return Protocol.Keyboard(command, LightingColour.Hex(colour), brightness);
@@ -163,9 +168,26 @@ namespace GTBook {
             return LightingColour.Vivid(hue);
         }
 
-        static Color Smooth(Color previous, Color target) {
-            if (Math.Abs(previous.R - target.R) <= 3 && Math.Abs(previous.G - target.G) <= 3 && Math.Abs(previous.B - target.B) <= 3) return target;
-            return Blend(previous, target, .67);
+        sealed class Fade {
+            Color from, target;
+            double started, duration;
+
+            public Fade(Color colour) { from = target = colour; }
+
+            public void Retarget(Color colour, double seconds, int fadeMs) {
+                if (Math.Abs(target.R - colour.R) <= 8 && Math.Abs(target.G - colour.G) <= 8 &&
+                    Math.Abs(target.B - colour.B) <= 8) return;
+                from = At(seconds);
+                target = colour;
+                started = seconds;
+                duration = fadeMs / 1000.0;
+            }
+
+            public Color At(double seconds) {
+                if (from.ToArgb() == target.ToArgb() || seconds - started >= duration) return target;
+                double progress = Math.Max(0, (seconds - started) / duration);
+                return Blend(from, target, progress * progress * (3 - 2 * progress));
+            }
         }
 
         internal static Color Blend(Color from, Color to, double amount) {
@@ -173,47 +195,55 @@ namespace GTBook {
                 int level = (int)Math.Round(from.R + (to.R - from.R) * amount);
                 return Color.FromArgb(level, level, level);
             }
-            // Switch between white and colour without passing through desaturated hues.
-            if ((IsNeutral(from) && from.R > 0) || (IsNeutral(to) && to.R > 0)) return amount < .5 ? from : to;
-            int high = Math.Max(from.R, Math.Max(from.G, from.B));
-            int low = Math.Min(from.R, Math.Min(from.G, from.B));
-            if (high == low) return LightingColour.Dim(to, amount);
-            if (low != 0) from = LightingColour.Dim(LightingColour.Vivid(from), high / 255.0);
+            // White and colour meet at the dark-screen level, keeping intermediate hues saturated.
+            if ((IsNeutral(from) && from.R > 0) || (IsNeutral(to) && to.R > 0))
+                return amount < .5 ? LightingColour.Dim(from, 1 - 2 * amount) : LightingColour.Dim(to, 2 * amount - 1);
+            if (from.ToArgb() == Color.Black.ToArgb()) return LightingColour.Dim(to, amount);
             if (to.ToArgb() == Color.Black.ToArgb()) return LightingColour.Dim(from, 1 - amount);
             return LightingColour.MixHue(from, to, amount);
         }
 
         internal bool EnsureSample(Request request) {
-            if (!Contains(request.Effect) || request.Brightness == 0 || previous != null) return true;
+            if (!Contains(request.Effect) || request.Brightness == 0 || full != null) return true;
+            displayName = request.SyncDisplay;
             for (int attempt = 0; attempt < 3; attempt++) {
                 if (attempt != 0) Thread.Sleep(40);
-                previous = capturePalette();
-                if (previous != null) return true;
+                Palette initial = capturePalette();
+                if (initial == null) continue;
+                full = new Fade(LightingColour.Vivid(initial.Full));
+                zones = Array.ConvertAll(initial.Zones, colour => new Fade(LightingColour.Vivid(colour)));
+                return true;
             }
             return false;
         }
 
-        public Color[] Sample(Request request) {
+        public Color[] Sample(Request request, double seconds) {
             if (request.Brightness > 0) {
-                if (previous == null) {
-                    if (!EnsureSample(request)) throw new IOException(CaptureUnavailable);
-                    return ToFrame(request.Effect, previous);
-                }
-                Palette next = capturePalette();
-                if (next != null) {
-                    var zones = new Color[ZoneCount];
-                    for (int z = 0; z < ZoneCount; z++) {
-                        zones[z] = Smooth(previous.Zones[z], next.Zones[z]);
+                if (!EnsureSample(request)) throw new IOException(CaptureUnavailable);
+                displayName = request.SyncDisplay;
+                if (double.IsNaN(nextCapture)) {
+                    nextCapture = seconds + CaptureInterval;
+                } else if (seconds >= nextCapture) {
+                    nextCapture = seconds + CaptureInterval;
+                    Palette next = capturePalette();
+                    if (next != null) {
+                        for (int z = 0; z < ZoneCount; z++)
+                            zones[z].Retarget(LightingColour.Vivid(next.Zones[z]), seconds, request.SyncFadeMs);
+                        full.Retarget(LightingColour.Vivid(next.Full), seconds, request.SyncFadeMs);
                     }
-                    previous = new Palette(zones, Smooth(previous.Full, next.Full));
                 }
             }
-            return ToFrame(request.Effect, previous);
+            if (request.Effect == Zones && zones != null) return Array.ConvertAll(zones, fade => fade.At(seconds));
+            Color colour = full == null ? Color.Black : full.At(seconds);
+            return new[] { colour, colour, colour, colour };
         }
 
-        bool Capture() {
-            Size size = SystemInformation.PrimaryMonitorSize;
-            if (size.Width <= 0 || size.Height <= 0) return false;
+        bool Capture(string deviceName) {
+            var screen = string.IsNullOrEmpty(deviceName) ? Screen.PrimaryScreen :
+                Array.Find(Screen.AllScreens, item => item.DeviceName == deviceName) ?? Screen.PrimaryScreen;
+            if (screen == null) return false;
+            Rectangle bounds = screen.Bounds;
+            if (bounds.Width <= 0 || bounds.Height <= 0) return false;
             IntPtr desktop = GetDC(IntPtr.Zero);
             if (desktop == IntPtr.Zero) return false;
             try {
@@ -223,7 +253,7 @@ namespace GTBook {
                     try {
                         // Sample original pixel colours so rendering does not blend unrelated hues before analysis.
                         return SetStretchBltMode(target, ColourOnColour) != 0
-                            && StretchBlt(target, 0, 0, Width, Height, desktop, 0, 0, size.Width, size.Height, CopyScreen);
+                            && StretchBlt(target, 0, 0, Width, Height, desktop, bounds.X, bounds.Y, bounds.Width, bounds.Height, CopyScreen);
                     } finally { graphics.ReleaseHdc(target); }
                 }
             } finally { ReleaseDC(IntPtr.Zero, desktop); }

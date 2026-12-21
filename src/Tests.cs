@@ -1668,7 +1668,7 @@ namespace GTBook {
                         Check(saved.RearPowerEnabled==false&&saved.Effect=="Beat"&&saved.Brightness==80,"Off lost the preset");
                         attempts=0;powered=true;
                         DrainUiTask(InvokeTask(form,"InitializeHardware"));
-                        Check(!powered&&attempts==3&&onWrites==0,"Existing window resumed its stale On preset");
+                        Check(!powered&&attempts==5&&onWrites==0,"Existing window resumed its stale On preset");
                     }
                     using(var cold=new MainWindow(false,true)){
                         cold.PrepareHardware=()=>{};
@@ -1680,11 +1680,128 @@ namespace GTBook {
                             return new Reply{Ok=true,Data=new Dictionary<string,string>{{"rear-power","Off"}}};
                         };
                         DrainUiTask(InvokeTask(cold,"InitializeHardware"));
-                        Check(!powered&&writes==2,"Fresh tray startup failed to enforce and verify Off");
+                        Check(!powered&&writes==5,"Fresh tray startup failed to enforce and verify Off");
                         Check(Store.Load("rear").RearPowerEnabled==false,"Restore overwrote saved power");
                     }
                 }finally{
                     foreach(string file in new[]{path,path+".bak",Path.Combine(Store.DirectoryPath,"rear-power-enabled.txt"),Path.Combine(Store.DirectoryPath,"rear-power-enabled.txt.bak")})File.Delete(file);
+                }
+            });
+            test("Switching uses distinct source mappings and leaves Manual untouched",()=>{
+                var rules=new SwitchingRules();
+                var d=new ModeDecision();
+                Check(d.Target(rules,1,100,0)==-1,"Manual generated a mode");
+                rules.Strategy=1;rules.Modes[1]=2;
+                Check(d.Target(rules,1,-1,1)==2&&d.Target(rules,0,-1,2)==0&&d.Target(rules,-1,0,3)==-1,"Supply mapping");
+                rules.Strategy=2;rules.Medium=50;rules.High=80;rules.Rise=4;rules.Fall=8;
+                Check(d.Target(rules,1,50,0)==0&&d.Target(rules,1,80,4)==1,"Spike inherited medium time");
+                Check(d.Target(rules,1,90,8)==2,"Sustained GPU or CPU load");
+                Check(d.Target(rules,0,90,10)==1,"Battery cap");
+                Check(d.Target(rules,1,10,12)==2&&d.Target(rules,1,10,16)==2,"Brief loading screen");
+                Check(d.Target(rules,1,10,20)==0,"Sustained idle");
+                Check(d.Target(rules,1,95,22)==0&&d.Target(rules,1,95,50)==0,"Sleep counted as sustained load");
+            });
+            test("Heat override requires continuous cool readings after a hot GPU",()=>{
+                var h=new FanHeatMonitor();var t=DateTime.UtcNow;
+                h.Observe(65,85,t);
+                Check(h.Hot,"GPU did not trigger Max");
+                for(int i=5;i<=40;i+=5)h.Observe(70,null,t.AddSeconds(i));
+                Check(h.Hot,"Missing GPU readings released Max");
+                for(int i=45;i<=70;i+=5)h.Observe(75,70,t.AddSeconds(i));
+                Check(h.Hot,"Early release");
+                h.Observe(75,70,t.AddSeconds(75));
+                Check(!h.Hot&&h.Cooled,"Did not restore Auto");
+                h.Observe(88,null,t.AddSeconds(80));
+                Check(h.Hot&&!h.Cooled,"Hot CPU did not trigger Max");
+            });
+            test("Fan override reflects firmware acknowledgement and rolls back a rejected change",()=>{
+                using(var form=new MainWindow(false)){
+                    form.ShowPage("Overview");
+                    int writes=0;
+                    form.ExecuteHardware=r=>{
+                        writes++;
+                        if(r.Action=="fan"&&r.Enabled)return new Reply{Ok=true,Data=new Dictionary<string,string>{{"cooling","Full fan override"}}};
+                        if(r.Action=="auto"&&writes==3)return new Reply{Ok=true,Data=new Dictionary<string,string>{{"cooling","Firmware auto"}}};
+                        return Reply.Fail("Unconfirmed");
+                    };
+                    var slider=(TrackBar)PrivateField(form,"fanSlider");
+                    DrainUiTask(InvokeTask(form,"SetFanOverride",true));
+                    Check(slider.Value==1&&writes==1,"Max acknowledgement");
+                    slider.Value=0;
+                    DrainUiTask(InvokeTask(form,"SetFanOverride",false));
+                    Check(slider.Value==1&&writes==2,"Rejected Auto appeared confirmed");
+                    DrainUiTask(InvokeTask(form,"SetFanOverride",false));
+                    Check(slider.Value==0&&writes==3,"Auto acknowledgement");
+                }
+            });
+            test("Smart Auto holds thermal and battery limits through brief recoveries",()=>{
+                var d=new ModeDecision();
+                Check(d.Limit(2,1,80,89,54)==1&&d.Limit(2,1,80,84,54)==1,"CPU heat limit");
+                Check(d.Limit(2,1,80,75,86)==1&&d.Limit(2,1,80,75,75)==2,"GPU heat recovery");
+                Check(d.Limit(2,0,19,70,50)==0&&d.Limit(2,0,23,70,50)==0,"Low charge limit");
+                Check(d.Limit(2,1,19,70,50)==2,"Charger recovery");
+            });
+            test("Overview switching dialog enables the relevant controls and saves Smart Auto",()=>{
+                using(var form=new MainWindow(true)){
+                    form.VerifyPerformanceTurboUi();
+                    form.ShowPage("Overview");
+                    var button=(Button)PrivateField(form,"switchingButton");
+                    Exception error=null;
+                    form.BeginInvoke((Action)delegate{
+                        var dialog=Application.OpenForms.Cast<Form>().First(f=>f.Text=="Mode switching");
+                        try{
+                            var choices=dialog.Controls.OfType<ComboBox>().ToArray();
+                            var fields=dialog.Controls.OfType<NumericUpDown>().ToArray();
+                            Action<string> click=name=>dialog.Controls.OfType<Button>().Single(c=>c.Text==name).PerformClick();
+                            Check(!choices.Any(c=>c.Visible)&&!fields.Any(c=>c.Visible),"Manual controls");
+                            click("Power Source");
+                            Check(choices.Count(c=>c.Visible)==2&&!fields.Any(c=>c.Visible),"Fixed mappings");
+                            click("Smart Auto");
+                            Check(!choices.Any(c=>c.Visible),"Smart settings should start collapsed");
+                            click("Customize modes and timing");
+                            Check(choices.Count(c=>c.Visible)==6&&fields.Length==4&&fields.All(c=>c.Visible),"Smart mappings");
+                            fields.Single(c=>c.AccessibleName=="Heavy (%)").Value=85;
+                            dialog.AcceptButton.PerformClick();
+                        }catch(Exception ex){error=ex;dialog.Close();}
+                    });
+                    typeof(MainWindow).GetMethod("ConfigureSwitching",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Invoke(form,null);
+                    if(error!=null)throw error;
+                    var rules=(SwitchingRules)PrivateField(form,"switching");
+                    Check(rules.Strategy==2&&rules.High==85&&button.Text.Contains("Smart Auto"),"Dialog did not apply settings");
+                }
+            });
+            test("Mode switching preferences survive restart and manual override",()=>{
+                string file=Path.Combine(Store.DirectoryPath,"mode-switching.json");
+                try{
+                    var rules=new SwitchingRules{Strategy=2,Medium=41,High=87,Rise=12,Fall=75};
+                    rules.Modes[6]=2;rules.Save();
+                    using(var form=new MainWindow(false)){
+                        var saved=(SwitchingRules)PrivateField(form,"switching");
+                        Check(saved.Strategy==2&&saved.Modes[6]==2&&saved.Medium==41&&saved.High==87&&saved.Rise==12&&saved.Fall==75,"Preferences lost");
+                        typeof(MainWindow).GetMethod("ManualOverride",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Invoke(form,null);
+                        Check(SwitchingRules.Load().Strategy==0&&SwitchingRules.Load().Modes[6]==2,"Manual override lost custom mapping");
+                    }
+                    rules.High=rules.Medium;Check(!rules.Valid,"Invalid thresholds");
+                    rules.High=90;rules.Modes[0]=3;Check(!rules.Valid,"Automatic Turbo");
+                }finally{File.Delete(file);File.Delete(file+".bak");}
+            });
+            test("Rear startup recovers from UART warmup and a late firmware preset reset",()=>{
+                using(var form=new MainWindow(false)){
+                    int elapsed=0,writes=0;
+                    string effect="Default";
+                    form.DelayRearRestore=(ms,token)=>{
+                        elapsed+=ms;
+                        if(elapsed>=30000)effect="Default";
+                        return System.Threading.Tasks.Task.FromResult(0);
+                    };
+                    form.ExecuteHardware=r=>{
+                        if(++writes==1)return Reply.Fail("UART warming up");
+                        effect=r.Effect;
+                        return new Reply{Ok=true,Data=new Dictionary<string,string>{{"rear-power","On"}}};
+                    };
+                    var look=new Request{Action="rear",Effect="Loop",Brightness=80};
+                    DrainUiTask(InvokeTask(form,"RestoreRearLook",0,0,look,CancellationToken.None));
+                    Check(writes==3&&elapsed==60000&&effect=="Loop","Late reset or warmup lost the selected effect");
                 }
             });
             test("A newer user command supersedes rear Off retries and persistent failure stays unconfirmed",()=>{

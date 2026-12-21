@@ -5,7 +5,7 @@
 
 A small, offline control center for your Infinix GTBook.
 
-**Version 2.1.17** adds a rounded GPU mode selector and menu. Choose a different mode to open the restart confirmation. Cancel keeps the previous GPU request.
+**Version 2.1.20** adds Power Source and Smart Auto switching and improves rear light recovery after sign-in and wake.
 
 Built and maintained by [Yashwant Mandal](https://github.com/yashwantmandal26).
 
@@ -62,3 +62,19 @@ Original aspect ratios are preserved. Expand a screenshot for a closer look.
 ```
 
 Builds the app, one-file setup and ZIPs into `out/` with SHA-256 checksums, using Windows' built-in Framework compiler. No OEM binaries or personal settings are bundled. CI runs software checks without changing hardware.
+
+
+## Automatic mode switching
+
+Open **Overview → Performance & cooling → Mode switching**. Manual is the default. Power Source uses a fixed mode on battery and another on the charger. Smart Auto samples usage every two seconds while Essentials runs, including in the tray. It uses the higher of CPU and busiest GPU engine usage, falling back to CPU when GPU counters are unavailable.
+
+| Default setting | Battery | Charger |
+|---|---|---|
+| Power Source | Quiet | Balanced |
+| Smart Auto below 30% | Quiet | Quiet |
+| Smart Auto from 30% to below 75% | Quiet | Balanced |
+| Smart Auto at 75% or above | Balanced | Performance |
+
+Open Customize modes and timing to change any of these choices and both thresholds in the dialog. By default, switching tiers takes 10 seconds of sustained higher usage or 60 seconds of lower usage. Changing the power source applies the current tier's new mapping on the next sample. Selecting a mode manually or with a mode shortcut disables automatic switching until you enable it again. Turbo remains manual.
+
+Smart Auto caps Performance at Balanced when the CPU reaches 88 °C or GPU reaches 85 °C. The cap clears at 80 °C CPU and 77 °C GPU when available. At 20% battery or less it selects Quiet until connected to power or charged to 25%. These app preferences supplement firmware controls. Manual and Power Source follow your selections directly.

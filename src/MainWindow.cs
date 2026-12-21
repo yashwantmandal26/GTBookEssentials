@@ -357,6 +357,7 @@ namespace GTBook
             keyboard = preview ? new Request() : Store.Load("keyboard");
             rear = preview ? new Request() : Store.Load("rear");
             InitializeLightingPower();
+            InitializeSwitching();
             rearEditTimer.Tick+=async (s,e)=>{
                 if(busy||rearBusy)return;
                 rearEditTimer.Stop();
@@ -760,8 +761,8 @@ namespace GTBook
                 }finally{operations.Release();}
                 var off=restore!=null&&restore.Action=="rear-off";
                 await Task.WhenAll(
-                    off?RestoreRearOff(generation,revision,cancellation.Token):Task.FromResult(0),
-                    InitializeReadings(generation,revision,off?null:restore,cancellation.Token));
+                    restore==null?Task.FromResult(0):off?RestoreRearOff(generation,revision,cancellation.Token):RestoreRearLook(generation,revision,restore,cancellation.Token),
+                    InitializeReadings(generation,cancellation.Token));
             }catch(OperationCanceledException){}
             catch(Exception error){Store.Log("Hardware initialization: "+error.Message);if(!HardwareUnavailable&&generation==hardwareGeneration)status.Text="Hardware connection unavailable. Reopen Essentials to retry.";}
             finally{if(initializationCancellation==cancellation){initializingHardware=false;initializationCancellation=null;}cancellation.Dispose();}
@@ -771,10 +772,33 @@ namespace GTBook
             return !HardwareUnavailable&&generation==hardwareGeneration&&revision==rearCommandRevision;
         }
 
+        // Relative delays. The gate can still read On after firmware replaces a preset.
+        private static readonly int[] RearRestoreDelays={0,3000,9000,18000,30000};
+
+        private async Task RestoreRearLook(int generation,int revision,Request restore,CancellationToken token){
+            bool acknowledged=false;
+            for(int attempt=0;attempt<RearRestoreDelays.Length;attempt++){
+                int delay=RearRestoreDelays[attempt];
+                if(delay>0)await DelayRearRestore(delay,token);
+                token.ThrowIfCancellationRequested();
+                if(!CanRestoreRear(generation,revision))return;
+                // Avoid repeatedly restarting native animations after a successful write.
+                if(acknowledged && attempt<RearRestoreDelays.Length-1 && rearState.PowerOn==true)continue;
+                if(restore.Action=="rear-music")await StartMusicCore(restore,true);
+                else await Run(restore,null,true);
+                if(!CanRestoreRear(generation,revision))return;
+                rearState.Edited(rear);
+                UpdateRearIndicator();
+                acknowledged=rearState.PowerOn==true;
+                Store.Log("Rear restore | "+restore.Effect+(acknowledged?" acknowledged":" unconfirmed"));
+                // An active stream continually supplies fresh frames.
+                if(rearState.MusicActive)return;
+            }
+        }
+
         private async Task RestoreRearOff(int generation,int revision,CancellationToken token){
             var request=new Request{Action="rear-off"};
-            bool confirmed=false;
-            foreach(int delay in new[]{0,3000,6000,12000,24000}){
+            foreach(int delay in RearRestoreDelays){
                 if(delay>0)await DelayRearRestore(delay,token);
                 await operations.WaitAsync(token);
                 try{
@@ -789,10 +813,7 @@ namespace GTBook
                         rearState.ObservePower(false);
                         Store.Log("Rear restore | Off confirmed");
                         UpdateRearIndicator();
-                        if(confirmed)return;
-                        confirmed=true; // Check again after the controller has had time to settle.
                     }else{
-                        confirmed=false;
                         rearState.Failed();
                         UpdateRearIndicator();
                         status.Text="Rear Off restore unconfirmed. "+reply.Message;
@@ -802,7 +823,7 @@ namespace GTBook
             }
         }
 
-        private async Task InitializeReadings(int generation,int revision,Request restore,CancellationToken token){
+        private async Task InitializeReadings(int generation,CancellationToken token){
                 await Task.Run(()=>PrepareHardware());
                 foreach(int delay in new[]{0,1500,3500,8000,15000,30000}){
                     if(delay>0)await Task.Delay(delay,token);if(HardwareUnavailable||generation!=hardwareGeneration)return;
@@ -814,11 +835,6 @@ namespace GTBook
                         if (batteryLightingEnabled && keyboardTask == null) await RestoreNativeBrightness();
                         if(keyboardTask==null&&ExtraEffects.Contains(keyboard.Effect)&&keyboard.Brightness>0&&Store.Flag("resume-extra",keyboard.Action=="keyboard-animation"))await StartKeyboardAnimation(Copy(keyboard,"keyboard-animation"),true,true);
                         if(HardwareUnavailable||generation!=hardwareGeneration)return;
-                        if(restore!=null&&CanRestoreRear(generation,revision)){
-                            if(restore.Action=="rear-music")await StartMusicCore(restore,true);
-                            else await Run(restore,null,true);
-                            if(CanRestoreRear(generation,revision)){rearState.Edited(rear);UpdateRearIndicator();}
-                        }
                         return;
                     }
                 }
@@ -2063,23 +2079,22 @@ namespace GTBook
 			});
 
 			SoftPanel softPanel2 = Card("Performance & cooling", "", 176);
-			Label perfSub = Label("Hover over Balanced, Performance, or Turbo for details.", 9.5f);
-			perfSub.SetBounds(S(23), S(42), softPanel2.Width - S(46), S(20));
-			perfSub.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-			softPanel2.Controls.Add(perfSub);
+			switchingButton = Button(SwitchingCaption, ConfigureSwitching);
+            var perfSub = switchingButton;
+            softPanel2.Controls.Add(perfSub);
 
-			var modeGrid = CreateModeButtons(compact: false);
+            var modeGrid = CreateModeButtons(compact: false);
 			softPanel2.Controls.Add(modeGrid);
 
-			Button button2 = Button("Restore auto cooling", async delegate
-			{
-				await Run(new Request
-				{
-					Action = "auto"
-				}, null);
-			});
-			button2.SetBounds(S(22), S(112), S(200), S(34));
-			softPanel2.Controls.Add(button2);
+            var autoCooling=Button("Auto",async()=>await SetFanOverride(false));
+            var maxCooling=Button("Max",async()=>await SetFanOverride(true));
+            var slider=new WheelSafeTrackBar{Minimum=0,Maximum=1,LargeChange=1,SmallChange=1,
+                AutoSize=false,TickStyle=TickStyle.None,BackColor=Theme.White,Enabled=false,
+                AccessibleName="Both fans, automatic or maximum"};
+            fanSlider=slider;
+            slider.Scroll+=async delegate{await SetFanOverride(slider.Value==1);};
+            modeTooltips.SetToolTip(slider,"Both fans · Auto follows the firmware curve. Max runs both fans at full speed.");
+            softPanel2.Controls.AddRange(new Control[]{autoCooling,slider,maxCooling});
 			coolingPill.SetBounds(S(232), S(116), S(260), S(24));
 			softPanel2.Controls.Add(coolingPill);
 
@@ -2107,14 +2122,19 @@ namespace GTBook
 				perfSub.Left = S(23);
 				perfSub.Width = Math.Max(S(160), softPanel2.Width - S(46));
 				perfSub.Top = softPanel2.Controls.Count > 0 ? (softPanel2.Controls[0].Bottom + S(2)) : S(42);
-				perfSub.Height = MeasureLabelHeight(perfSub, perfSub.Width, S(20));
+				perfSub.Height = S(32);
 				modeGrid.SetBounds(S(22), perfSub.Bottom + S(5), w, S(38));
 				int coolTop = modeGrid.Bottom + S(5);
-				int btnW = Math.Min(S(200), Math.Max(S(130), w / 2));
-				button2.SetBounds(S(22), coolTop, btnW, S(32));
-				coolingPill.SetBounds(button2.Right + S(10), coolTop + S(4), Math.Max(S(120), softPanel2.Width - button2.Right - S(32)), S(24));
+                int trackWidth=Math.Min(S(180),Math.Max(S(60),w-S(300)));
+                autoCooling.SetBounds(S(22),coolTop,S(64),S(32));
+                slider.SetBounds(autoCooling.Right+S(4),coolTop+S(4),trackWidth,S(26));
+                maxCooling.SetBounds(slider.Right+S(4),coolTop,S(64),S(32));
+                int pillLeft=maxCooling.Right+S(10);
+                bool wrap=S(22)+w-pillLeft<S(150);
+                if(wrap)pillLeft=S(22);
+                coolingPill.SetBounds(pillLeft,wrap?maxCooling.Bottom+S(3):coolTop+S(4),S(22)+w-pillLeft,S(24));
 				ConfigureWrappingCheckBox(overviewEnergySaver, softPanel2.Width);
-				overviewEnergySaver.Location = new Point(S(22), button2.Bottom + S(5));
+				overviewEnergySaver.Location = new Point(S(22), Math.Max(maxCooling.Bottom,coolingPill.Bottom) + S(5));
 				softPanel2.Height = Math.Max(S(154), overviewEnergySaver.Bottom + S(8));
 			});
 
@@ -2875,8 +2895,8 @@ namespace GTBook
             Label powerDesc = powerCard.Controls.OfType<Label>().Last();
             var settingsModes = CreateModeButtons(compact: true);
             powerCard.Controls.Add(settingsModes);
-            Button fanMaxBtn = Button("Fan Max", async delegate { await Run(new Request { Action = "fan", Enabled = true }, null); });
-            Button autoFanBtn = Button("Auto fans", async delegate { await Run(new Request { Action = "auto" }, null); });
+            Button fanMaxBtn = Button("Fan Max", async delegate { await SetFanOverride(true); });
+            Button autoFanBtn = Button("Auto fans", async delegate { await SetFanOverride(false); });
             powerCard.Controls.Add(fanMaxBtn); powerCard.Controls.Add(autoFanBtn);
 
             Label usbHdr = Label("USB CHARGING WHILE OFF", 8f, true);
@@ -3669,7 +3689,7 @@ namespace GTBook
                         if (!preview && confirmedMode == 3 && e.Mode == PowerModes.StatusChange) await EnergySaver.SyncAsync(3, autoEnergySaver);
 						if (e.Mode == PowerModes.Suspend)
 						{
-                            suspended=true;ResetKeyboardCycleTimer();InvalidateHardwareSession();keyboardAwakeConfigured=false;UpdateUiPolling();
+                            suspended=true;ChangeSwitching(switching);ResetKeyboardCycleTimer();InvalidateHardwareSession();keyboardAwakeConfigured=false;UpdateUiPolling();
                             if(laptopKeys!=null)laptopKeys.ResetGestures();
 							await StopKeyboardAnimation();
 							await StopMusic();
@@ -3974,14 +3994,40 @@ namespace GTBook
 			}
 		}
 
+        private WheelSafeTrackBar fanSlider;
+        private bool fanChanging, lastFanFull;
+        private async Task SetFanOverride(bool full){
+            if(fanChanging || HardwareUnavailable || preview)return;
+            if(!full && heat.Hot){
+                status.Text="Max cooling stays on until temperatures settle.";
+                UpdateCoolingTile(snapshot.ContainsKey("cooling")?snapshot["cooling"]:"Not read");
+                return;
+            }
+            fanChanging=true;
+            try{
+                await Run(new Request{Action=full?"fan":"auto",Enabled=full},null);
+                if(snapshot.ContainsKey("cooling") && snapshot["cooling"]==(full?"Full fan override":"Firmware auto"))OwnHeatFans(false);
+            }finally{
+                fanChanging=false;
+                string cooling;
+                if(!HardwareUnavailable)UpdateCoolingTile(snapshot.TryGetValue("cooling",out cooling)?cooling:"Not read");
+            }
+        }
+
 		private void UpdateCoolingTile(string coolingText)
 		{
 			if (!coolingPill.IsDisposed)
 			{
 				bool full = coolingText == "Full fan override";
 				bool auto = coolingText == "Firmware auto";
+                if(fanSlider!=null && !fanSlider.IsDisposed){
+                    fanSlider.Enabled=!preview && !fanChanging && (full||auto);
+                    if(full||auto)lastFanFull=full;
+                    fanSlider.Value=lastFanFull?1:0;
+                }
 				coolingPill.PillText = (string.IsNullOrEmpty(coolingText) || coolingText == "Not read") ? (preview ? "Preview" : "Syncing…") : coolingText;
-				coolingPill.DotColor = full ? Theme.OrangeEnd : (auto ? Color.FromArgb(35, 169, 108) : muted);
+				if(full && heatOwned)coolingPill.PillText="Max · cooling down";
+                coolingPill.DotColor = full ? Theme.OrangeEnd : (auto ? Color.FromArgb(35, 169, 108) : muted);
 			}
 		}
 
@@ -4273,10 +4319,11 @@ namespace GTBook
                 try{if(!IsDisposed&&IsHandleCreated)BeginInvoke((Action)(async()=>{
                     if(IsDisposed||modeObserver==null||!modeObserver.IsCurrent(observed)||confirmedMode==observed)return;
                     if(confirmedMode==3&&observed==2)return;
+                    ManualOverride();
                     bool wasTurbo = confirmedMode == 3;
                     snapshot["mode"]=PerformanceModes.Names[observed];UpdateValues();
                     var reply=new Reply{Ok=true};reply.Data["mode"]=PerformanceModes.Names[observed];
-                    if (wasTurbo) {
+                    if (wasTurbo && !heat.Hot) {
                         try {
                             var autoReply = await Task.Run(()=>WorkerClient.Run(new Request{Action="auto"}));
                             if (autoReply.Ok) { snapshot["cooling"]="Firmware auto"; coolingValue.Text="Firmware auto"; UpdateCoolingTile("Firmware auto"); }
@@ -4366,6 +4413,7 @@ namespace GTBook
         }
 
         private Task RequestMode(int mode, bool fromShortcut = false) {
+            ManualOverride();
             return Run(new Request { Action = "mode", Mode = mode }, null, fromShortcut: fromShortcut);
         }
 
@@ -4424,7 +4472,7 @@ namespace GTBook
 			{
                 if (r.Action == "mode") {
                     string currentMode = snapshot.ContainsKey("mode") ? snapshot["mode"] : "";
-                    r.RestoreAutoCooling |= PerformanceModes.SwitchRequest(r.Mode, confirmedMode, currentMode).RestoreAutoCooling;
+                    r.RestoreAutoCooling = !heat.Hot && (r.RestoreAutoCooling || PerformanceModes.SwitchRequest(r.Mode, confirmedMode, currentMode).RestoreAutoCooling);
                     if (!background) {
                         status.Text = "Applying " + PerformanceModes.Names[r.Mode] + "…";
                         Store.Log("Mode request | " + PerformanceModes.Names[r.Mode]);

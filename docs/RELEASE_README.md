@@ -5,7 +5,7 @@
 
 A small, offline control center for your Infinix GTBook.
 
-**Version 2.1.20** adds Power Source and Smart Auto switching and improves rear light recovery after sign-in and wake.
+**Version 2.1.22** adds Power Source and Smart Auto switching, automatic heat-triggered cooling protection, keyboard effect cycling, RGB profiles, settings backup, and improved rear light recovery after sign-in and wake.
 
 Built and maintained by [Yashwant Mandal](https://github.com/yashwantmandal26).
 
